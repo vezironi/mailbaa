@@ -539,6 +539,28 @@ eder. Proxy modunda bu sertifika iki yoldan biriyle gelir:
 sertifika kullanılır; panel bu durumda süper yöneticilere ana sayfada ve
 Ayarlar'da büyük bir uyarı gösterir.
 
+## İşletim
+
+Panelin günlük işletim sayfaları (aksi yazmıyorsa yalnızca süper yönetici):
+
+| Sayfa | Ne var |
+|---|---|
+| `/queue` | Postfix'in posta kuyruğu: gönderen, alıcılar, boyut, bekleme nedeni. **Kuyruğu işle** hepsini yeniden dener; satırdaki düğmeler bir postayı siler ya da yeniden kuyruğa alır. |
+| `/logs` | Postfix ya da Dovecot günlüğünün son satırları (en fazla 2000), düz metin aramayla. |
+| `/resources` | Domain başına posta kutusu sayısı, ayrılan ve kullanılan kota; panelin bellek kullanımı ve sürümü. |
+| `/security` | Kaba kuvvet korumasının engelleri (adres ya da ağ geçidi üzerinden hesap) ve izin listesi; engeli kaldırma (yukarıda: [Kaba kuvvet koruması](#kaba-kuvvet-koruması)). |
+| `/account` | Her yönetici için: şifre değiştirme, **iki adımlı doğrulama** (`/account/2fa`, kurtarma kodları) ve **API anahtarları** (oluşturma ve silme; anahtar yalnızca oluşturulurken bir kez gösterilir). |
+| `/me` | Posta kutusu kullanıcıları için (yönetici değil): kendi adres ve şifreleriyle girip şifre, yönlendirme (en fazla 5 adres) ve otomatik yanıt ayarlar. |
+
+Sunucuda, panel konteynerinin içinde:
+
+```sh
+docker compose exec panel mailbaa guard list                 # etkin engeller
+docker compose exec panel mailbaa guard unblock <adres|hesap|all>
+docker compose exec panel mailbaa health                     # panel hazır mı (çıkış kodu)
+scripts/mailbaa admin reset-2fa <kullanıcı>                  # 2FA kurtarma
+```
+
 ## Veri ve yedek
 
 Veriler Docker volume'larında durur:
@@ -583,6 +605,13 @@ gelir. Arşivde bunlar ve `mb-panel` (`secret.key`), `mb-dkim`, `mb-certs`,
 volume'lar) ve her parçanın SHA-256 özeti (`SHA256SUMS`) de vardır. Arşiv
 `secret.key`'i ve tüm postaları içerir: sunucunun dışında güvenli bir yere
 kopyalayın ve orada da gizli tutun.
+
+Yedekte olmayanlar: `mb-redis` (Rspamd'nin Bayes öğrenme verisi ve
+gri listesi) ve `mb-rspamd` (Rspamd'nin önbelleği, panelden çektiği spam
+ayarlarının kopyası), posta kuyruğu da (`--with-queue` verilmezse). Yeni bir
+sunucuya taşıyıp geri yükleyince spam filtresi öğrendiklerini unutur ve
+kullanıcıların Junk'a taşıdıkça yeniden öğrenir; spam ayarları panelden
+yeniden çekilir.
 
 ### Geri yükleme
 
@@ -650,6 +679,10 @@ imajlarını `linux/amd64` ve `linux/arm64` için derler. Etiketlerde
   kullanıcısıyla (yalnızca panelin adresinden ve yalnızca ManageSieve için)
   yazar. Otomatik yanıtlar Postfix'in iç `10025` portundan çıkar (yalnızca
   Dovecot kullanabilir) ve DKIM ile imzalanır.
-- Silinen bir posta kutusunun mailleri diskte kalır. Aynı adres yeniden
-  açılırsa yeni sahibi eski mailleri görür; disk temizliği gelene kadar
-  silinen adresleri başkasına vermeyin.
+- Silinen bir posta kutusunun mailleri hemen yok olmaz: Dovecot'un iç ajanı
+  Maildir'i `mb-vmail` içindeki `.trash` klasörüne taşır ve 7 gün sonra
+  kalıcı olarak siler. Aynı adres yeniden açılırsa boş bir kutuyla başlar;
+  eski mailler 7 gün boyunca sunucuda (`/var/vmail/.trash`, Dovecot
+  konteyneri) elle geri alınabilir. Ajan o an ulaşılamazsa kutu yine silinir,
+  mailler eski yerinde kalır ve panel bir uyarı gösterir; bu durumda aynı
+  adresi yeniden açmadan önce o klasörü sunucuda kaldırın.
