@@ -1,11 +1,16 @@
 // Command shots seeds a fresh mailbaa panel through its own forms and saves
-// PNG screenshots of the main pages at desktop and phone widths. It runs
-// inside the screenshot container (test/ui/screenshots.sh), next to the
-// panel and Chromium; it is not part of the mailbaa build.
+// PNG screenshots of every panel page at desktop and phone widths (some
+// also at 1024 and 900 px). It runs inside the screenshot container
+// (test/ui/screenshots.sh), next to the panel, the fake Cloudflare API and
+// Chromium; it is not part of the mailbaa build.
 package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -23,7 +28,7 @@ import (
 
 // ownPNG matches the files this program writes; only those are removed
 // before a run, never anything else in the output directory.
-var ownPNG = regexp.MustCompile(`^\d{2}-(login|mailbox-login|overview|overview-menu|overview-agentdown|domains|domain|domain-long|mailbox|admins|settings|queue|account|domainadmin-overview|domainadmin-menu)-(desktop|tablet|mobile)\.png$`)
+var ownPNG = regexp.MustCompile(`^\d{2,3}-[a-z0-9]+(-[a-z0-9]+)*-(desktop|laptop|tablet|mobile)\.png$`)
 
 func removeOwn(dir string) {
 	ents, err := os.ReadDir(dir)
@@ -47,15 +52,19 @@ type viewport struct {
 
 var viewports = []viewport{
 	{"desktop", 1440, 900, false},
+	{"laptop", 1024, 768, false},
 	{"tablet", 900, 1000, false},
 	{"mobile", 390, 844, true},
 }
 
-// Seed data: one long name (60+ characters) to test wrapping, one IDN.
+// Seed data: one long name (60+ characters) to test wrapping, one IDN, and
+// ornek.test, the zone the fake Cloudflare API (test/e2e/cfmock) serves.
 const (
 	shortDomain = "ornek.com.tr"
 	longDomain  = "posta-sunucusu-icin-uzun-bir-ad.kurumsal-ornek-sirketi.com.tr"
 	idnDomain   = "şirket.com.tr"
+	cfDomain    = "ornek.test"
+	cfToken     = "test-token" // the only token cfmock accepts
 	password    = "password123"
 )
 
@@ -64,7 +73,8 @@ var agentDown atomic.Bool
 
 // fakeAgent stands in for both mailbaa-agents (the container maps the
 // postfix and dovecot hostnames to 127.0.0.1): quota usage for the seeded
-// mailboxes and two deferred messages. Screenshot seed data only.
+// mailboxes, two deferred messages and some log lines. Screenshot seed
+// data only.
 func fakeAgent(addr string) {
 	mib := int64(1 << 20)
 	quota := []map[string]any{
@@ -82,6 +92,18 @@ func fakeAgent(addr string) {
 		{"id": "7D1E55B2A9", "queue": "deferred", "sender": "destek@" + shortDomain, "recipients": []string{"musteri@example.org"},
 			"size": 9120, "arrival": now - 600, "reason": "host mx.example.org[198.51.100.7] said: 450 4.2.0 Mailbox busy"},
 	}
+	t := time.Now().UTC().Add(-20 * time.Minute)
+	stamp := func(i int) string { return t.Add(time.Duration(i) * 37 * time.Second).Format(time.RFC3339) }
+	logs := []string{
+		stamp(0) + " mail postfix/smtpd[412]: connect from mx.example.net[192.0.2.25]",
+		stamp(1) + " mail postfix/smtpd[412]: 3B1C2A0F4E: client=mx.example.net[192.0.2.25]",
+		stamp(2) + " mail postfix/cleanup[418]: 3B1C2A0F4E: message-id=<20261218101500.4411@example.net>",
+		stamp(3) + " mail postfix/qmgr[97]: 3B1C2A0F4E: from=<satis@example.net>, size=18233, nrcpt=1 (queue active)",
+		stamp(4) + " mail postfix/lmtp[421]: 3B1C2A0F4E: to=<ali@" + shortDomain + ">, relay=dovecot[172.31.249.10]:24, delay=0.31, delays=0.12/0.01/0.05/0.13, dsn=2.0.0, status=sent (250 2.0.0 <ali@" + shortDomain + "> qH1kJ0Y7Y2Y9AQAA8m1nKQ Saved)",
+		stamp(5) + " mail postfix/qmgr[97]: 3B1C2A0F4E: removed",
+		stamp(6) + " mail postfix/smtp[430]: 4F2A91C03B: to=<satis@example.net>, relay=none, delay=3601, delays=3571/0.02/30/0, dsn=4.4.1, status=deferred (connect to mx.example.net[192.0.2.25]:25: Connection timed out)",
+		stamp(7) + " mail postfix/smtpd[412]: disconnect from mx.example.net[192.0.2.25] ehlo=2 starttls=1 mail=1 rcpt=1 data=1 quit=1 commands=7",
+	}
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, v any) {
 		if agentDown.Load() {
@@ -93,8 +115,26 @@ func fakeAgent(addr string) {
 	}
 	mux.HandleFunc("GET /quota", func(w http.ResponseWriter, r *http.Request) { reply(w, quota) })
 	mux.HandleFunc("GET /queue", func(w http.ResponseWriter, r *http.Request) { reply(w, queue) })
+	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) { reply(w, logs) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { reply(w, map[string]any{}) })
 	go func() { log.Fatal(http.ListenAndServe(addr, mux)) }()
+}
+
+// totpCode is RFC 6238 (SHA-1, 30 s, 6 digits), enough to finish the 2FA
+// setup the panel shows.
+func totpCode(secret string, now time.Time) string {
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.TrimRight(secret, "=")))
+	if err != nil {
+		log.Fatalf("totp secret %q: %v", secret, err)
+	}
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], uint64(now.Unix()/30))
+	m := hmac.New(sha1.New, key)
+	m.Write(msg[:])
+	sum := m.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	v := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
+	return fmt.Sprintf("%06d", v%1000000)
 }
 
 func main() {
@@ -123,7 +163,7 @@ func main() {
 	// those events are irrelevant here, so their decode errors are dropped.
 	ctx, cancel := chromedp.NewContext(actx, chromedp.WithErrorf(func(string, ...any) {}))
 	defer cancel()
-	ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
 	r := &runner{ctx: ctx, base: *base, out: *out}
@@ -149,13 +189,16 @@ func (r *runner) must(what string, actions ...chromedp.Action) {
 
 func (r *runner) url(path string) string { return r.base + path }
 
+// openAll opens every "add new" disclosure so its fields can be filled.
+var openAll = chromedp.Evaluate(`document.querySelectorAll('details').forEach(d => d.open = true)`, nil)
+
 // submit fills fields (CSS selector -> value) and submits the form that
 // holds the first one, then waits for the next page.
 func (r *runner) submit(what, path string, fields [][2]string, button string) string {
 	var loc string
 	acts := []chromedp.Action{}
 	if path != "" {
-		acts = append(acts, chromedp.Navigate(r.url(path)))
+		acts = append(acts, chromedp.Navigate(r.url(path)), chromedp.WaitReady("body", chromedp.ByQuery), openAll)
 	}
 	for _, f := range fields {
 		if f[1] == "" {
@@ -165,7 +208,7 @@ func (r *runner) submit(what, path string, fields [][2]string, button string) st
 	}
 	acts = append(acts,
 		chromedp.Click(button, chromedp.ByQuery),
-		chromedp.Sleep(300*time.Millisecond),
+		chromedp.Sleep(400*time.Millisecond),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Location(&loc),
 	)
@@ -182,43 +225,70 @@ func (r *runner) logout() {
 		chromedp.WaitReady("body", chromedp.ByQuery), chromedp.Click(`.topbar-user button[type="submit"]`, chromedp.ByQuery), chromedp.WaitVisible("#username", chromedp.ByQuery))
 }
 
-// shot saves path at every viewport; prep runs after load (e.g. opening
-// the menu) and only on the viewports it is given for.
-func (r *runner) shot(name, path string, only string, prep ...chromedp.Action) {
+// pick returns the viewports named in list ("desktop,mobile"); empty
+// means desktop and mobile, the two widths every page is shot at.
+func pick(list string) []viewport {
+	if list == "" {
+		list = "desktop,mobile"
+	}
+	var vs []viewport
 	for _, v := range viewports {
-		if only != "" && v.name != only {
-			continue
+		for _, n := range strings.Split(list, ",") {
+			if n == v.name {
+				vs = append(vs, v)
+			}
 		}
-		opts := []chromedp.EmulateViewportOption{chromedp.EmulateScale(1)}
-		if v.mobile {
-			opts = append(opts, chromedp.EmulateMobile, chromedp.EmulateTouch)
-		}
-		var buf []byte
-		acts := []chromedp.Action{
-			chromedp.EmulateViewport(v.width, v.height, opts...),
-			chromedp.Navigate(r.url(path)),
-			chromedp.WaitReady("body", chromedp.ByQuery),
-		}
+	}
+	return vs
+}
+
+func emulate(v viewport) chromedp.Action {
+	opts := []chromedp.EmulateViewportOption{chromedp.EmulateScale(1)}
+	if v.mobile {
+		opts = append(opts, chromedp.EmulateMobile, chromedp.EmulateTouch)
+	}
+	return chromedp.EmulateViewport(v.width, v.height, opts...)
+}
+
+func (r *runner) save(name string, v viewport, acts []chromedp.Action) {
+	var buf []byte
+	if strings.HasSuffix(name, "-menu") {
+		// The open drawer is a viewport state: no full-page capture.
+		acts = append(acts, chromedp.CaptureScreenshot(&buf))
+	} else {
+		acts = append(acts, chromedp.FullScreenshot(&buf, 100))
+	}
+	if err := chromedp.Run(r.ctx, acts...); err != nil {
+		log.Printf("shot %s %s: %v", name, v.name, err)
+		r.failed = true
+		return
+	}
+	r.n++
+	file := filepath.Join(r.out, fmt.Sprintf("%02d-%s-%s.png", r.n, name, v.name))
+	if err := os.WriteFile(file, buf, 0o644); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(file)
+}
+
+// shot loads path at each listed viewport; prep runs after load (e.g.
+// opening the menu).
+func (r *runner) shot(name, path, list string, prep ...chromedp.Action) {
+	for _, v := range pick(list) {
+		acts := []chromedp.Action{emulate(v), chromedp.Navigate(r.url(path)), chromedp.WaitReady("body", chromedp.ByQuery)}
 		acts = append(acts, prep...)
 		acts = append(acts, chromedp.Sleep(400*time.Millisecond))
-		if strings.HasSuffix(name, "-menu") {
-			// The open drawer is a viewport state: no full-page capture.
-			acts = append(acts, chromedp.CaptureScreenshot(&buf))
-		} else {
-			acts = append(acts, chromedp.FullScreenshot(&buf, 100))
-		}
-		if err := chromedp.Run(r.ctx, acts...); err != nil {
-			log.Printf("shot %s %s: %v", name, v.name, err)
-			r.failed = true
-			continue
-		}
-		r.n++
-		file := filepath.Join(r.out, fmt.Sprintf("%02d-%s-%s.png", r.n, name, v.name))
-		if err := os.WriteFile(file, buf, 0o644); err != nil {
-			log.Fatal(err)
-		}
-		fmt.Println(file)
+		r.save(name, v, acts)
 	}
+}
+
+// shotHere captures the page already loaded (a POST result that cannot be
+// reloaded) at each listed viewport, by resizing it.
+func (r *runner) shotHere(name, list string) {
+	for _, v := range pick(list) {
+		r.save(name, v, []chromedp.Action{emulate(v), chromedp.Sleep(400 * time.Millisecond)})
+	}
+	r.must("reset viewport", emulate(viewports[0]))
 }
 
 func (r *runner) createDomain(name string) string {
@@ -237,12 +307,15 @@ func (r *runner) createMailbox(domainID, local, display, quota string) {
 
 func (r *runner) run() {
 	r.shot("login", "/login", "")
-	r.shot("mailbox-login", "/me/login", "desktop")
+	r.shot("mailbox-login", "/me/login", "")
 
 	r.login("admin")
+	r.shot("cftokens-empty", "/cloudflare/tokens", "desktop")
+	r.shot("domain-new", "/domains/new", "")
 	short := r.createDomain(shortDomain)
 	long := r.createDomain(longDomain)
 	idn := r.createDomain(idnDomain)
+	cf := r.createDomain(cfDomain)
 	r.createMailbox(short, "ali", "Ali Yılmaz", "2048")
 	r.createMailbox(short, "ayse", "Ayşe Demir", "2048")
 	r.createMailbox(short, "destek", "Destek", "1024")
@@ -268,22 +341,62 @@ func (r *runner) run() {
 	r.must("find mailbox", chromedp.Navigate(r.url("/domains/"+short)),
 		chromedp.AttributeValue(`a[href^="/mailboxes/"]`, "href", &mailboxPath, nil, chromedp.ByQuery))
 
-	r.shot("overview", "/", "")
+	r.shot("overview", "/", "desktop,laptop,tablet,mobile")
 	r.shot("overview-menu", "/", "mobile", chromedp.Click(".menu-btn", chromedp.ByQuery))
 	agentDown.Store(true)
 	r.shot("overview-agentdown", "/", "desktop")
+	r.shot("queue-agentdown", "/queue", "desktop")
 	agentDown.Store(false)
 	r.shot("domains", "/domains", "")
-	r.shot("domain", "/domains/"+short, "")
+	r.shot("domain", "/domains/"+short, "desktop,laptop,tablet,mobile")
 	r.shot("domain-long", "/domains/"+long, "")
+	// A rejected new mailbox (the address exists): the form re-opens with
+	// the error above it.
+	r.submit("duplicate mailbox", "/domains/"+short, [][2]string{
+		{"#mb_local", "ali"}, {"#mb_password", password},
+	}, fmt.Sprintf(`form[action="/domains/%s/mailboxes"] button[type="submit"]`, short))
+	r.shotHere("domain-error", "desktop")
 	r.shot("mailbox", mailboxPath, "")
 	r.shot("admins", "/admins", "")
+	r.shot("queue", "/queue", "")
+	r.shot("logs", "/logs", "")
+	r.shot("resources", "/resources", "")
+	r.shot("security", "/security", "")
 	r.shot("settings", "/settings", "")
-	r.shot("queue", "/queue", "desktop")
-	r.shot("account", "/account", "desktop")
+	r.shot("relay", "/settings/relay", "")
+	r.submit("backup now", "/settings/backup", nil, `form[action="/settings/backup/run"] button[type="submit"]`)
+	r.shot("backup", "/settings/backup", "")
+
+	r.submit("cf token", "/cloudflare/tokens", [][2]string{{"#cf_label", "Ana hesap"}, {"#cf_token", cfToken}},
+		`form[action="/cloudflare/tokens"] button[type="submit"]`)
+	r.shot("cftokens", "/cloudflare/tokens", "")
+	r.shot("dns", "/domains/"+cf+"/dns", "")
+	r.must("dns preview", emulate(viewports[0]), chromedp.Navigate(r.url("/domains/"+cf+"/dns")),
+		chromedp.WaitVisible("#token_id", chromedp.ByQuery),
+		chromedp.Click(`form[action$="/dns/preview"] button[type="submit"]`, chromedp.ByQuery),
+		chromedp.WaitVisible("table.plan", chromedp.ByQuery))
+	r.shotHere("dns-preview", "desktop,tablet,mobile")
+	r.must("dns apply", chromedp.Click(`.apply-bar button[type="submit"]`, chromedp.ByQuery),
+		chromedp.WaitVisible("table.dns.data", chromedp.ByQuery))
+	r.shotHere("dns-result", "")
+
+	r.shot("account", "/account", "")
+	r.shot("account-2fa-setup", "/account/2fa", "")
+	var secret string
+	r.must("2fa secret", emulate(viewports[0]), chromedp.Navigate(r.url("/account/2fa")),
+		chromedp.Text("#totp-secret", &secret, chromedp.ByQuery))
+	r.submit("2fa enable", "", [][2]string{{"#code", totpCode(secret, time.Now())}}, `form[action="/account/2fa/enable"] button[type="submit"]`)
+	r.shotHere("account-2fa-codes", "")
+	r.shot("account-2fa", "/account/2fa", "")
 	r.logout()
+	r.login("admin") // now stops at the second step
+	r.shotHere("login-2fa", "")
+
+	r.submit("mailbox login", "/me/login", [][2]string{{"#address", "ali@" + shortDomain}, {"#password", password}},
+		`form[action="/me/login"] button[type="submit"]`)
+	r.shot("me", "/me", "")
 
 	r.login("bayi")
-	r.shot("domainadmin-overview", "/", "")
+	r.shot("domainadmin-overview", "/", "desktop,tablet,mobile")
 	r.shot("domainadmin-menu", "/", "mobile", chromedp.Click(".menu-btn", chromedp.ByQuery))
 }
