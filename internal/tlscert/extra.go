@@ -23,6 +23,9 @@ const (
 	extraCheckInterval = 12 * time.Hour
 	extraFailBackoff   = 6 * time.Hour
 	extraLookupTimeout = 5 * time.Second
+	// extraMaxOrders caps the ACME orders of one check; the rest wait for
+	// the next check (Let's Encrypt allows 300 new orders per 3 hours).
+	extraMaxOrders = 50
 )
 
 // Obtainer gets a certificate for one name (ACME HTTP-01 in production).
@@ -37,9 +40,9 @@ type HostResolver interface {
 }
 
 // ExtraManager keeps a certificate for autoconfig.<d> and autodiscover.<d>
-// of every hosted domain. A name is only requested once it resolves to one
-// of the server's public IPs, so domains whose DNS is not set up yet never
-// cost an ACME order. After a failed order the name waits 6 hours, which
+// of every hosted domain. A name is only requested once all its addresses
+// are the server's public IPs, so domains whose DNS is not set up yet never
+// cost an ACME order. At most 50 orders run per check. After a failed order the name waits 6 hours, which
 // keeps a broken name well below Let's Encrypt's failed-validation limit.
 type ExtraManager struct {
 	Dir       string                   // <certs-dir>/extra
@@ -49,6 +52,8 @@ type ExtraManager struct {
 	ACME      Obtainer
 	Logf      func(format string, args ...any) // defaults to log.Printf
 	Now       func() time.Time                 // defaults to time.Now
+	// Source, when set, forgets the cached pairs of pruned names.
+	Source *CertSource
 
 	mu     sync.Mutex
 	failed map[string]time.Time // name -> time of the last failed order
@@ -69,14 +74,22 @@ func (e *ExtraManager) now() time.Time {
 	return time.Now()
 }
 
-// Names returns the sorted auto-configuration names of every hosted domain.
+// Names returns the sorted auto-configuration names of every hosted domain
+// (nil, logged, when the domains cannot be listed).
 func (e *ExtraManager) Names() []string {
-	domains, err := e.Domains()
+	names, err := e.names()
 	if err != nil {
 		e.logf("tls: listing domains for extra certificates failed: %v", err)
-		return nil
 	}
-	var out []string
+	return names
+}
+
+func (e *ExtraManager) names() ([]string, error) {
+	domains, err := e.Domains()
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
 	for _, d := range domains {
 		d = strings.ToLower(strings.TrimSpace(d))
 		if d == "" {
@@ -89,7 +102,37 @@ func (e *ExtraManager) Names() []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
+}
+
+// prune removes the pairs of extra names that are no longer wanted. Only
+// directories named like an extra name are considered.
+func (e *ExtraManager) prune(keep []string) {
+	want := make(map[string]bool, len(keep))
+	for _, n := range keep {
+		want[n] = true
+	}
+	entries, err := os.ReadDir(e.Dir)
+	if err != nil {
+		return // missing directory: nothing to prune
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !ent.IsDir() || !validExtraName(name) || want[name] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(e.Dir, name)); err != nil {
+			e.logf("tls: removing stale certificate for %s failed: %v", name, err)
+			continue
+		}
+		if e.Source != nil {
+			e.Source.forgetExtra(name)
+		}
+		e.mu.Lock()
+		delete(e.failed, name)
+		e.mu.Unlock()
+		e.logf("tls: removed certificate for %s (domain no longer hosted)", name)
+	}
 }
 
 // Run checks at start and every 12 hours until ctx is cancelled.
@@ -106,11 +149,18 @@ func (e *ExtraManager) Run(ctx context.Context) {
 	}
 }
 
-// CheckOnce obtains, one name at a time, every missing or expiring
+// CheckOnce prunes the pairs of names no longer hosted, then obtains, one
+// name at a time and at most 50 per call, every missing or expiring
 // certificate whose name points at this server. Failures are logged per name
 // and never stop the others.
 func (e *ExtraManager) CheckOnce(ctx context.Context) {
-	names := e.Names()
+	names, err := e.names()
+	if err != nil {
+		// Never prune on a failed listing: it would drop every certificate.
+		e.logf("tls: listing domains for extra certificates failed: %v", err)
+		return
+	}
+	e.prune(names)
 	if len(names) == 0 {
 		return
 	}
@@ -129,8 +179,13 @@ func (e *ExtraManager) CheckOnce(ctx context.Context) {
 		e.logf("tls: no public IP configured; skipping autoconfig/autodiscover certificates")
 		return
 	}
+	orders := 0
 	for _, name := range names {
 		if ctx.Err() != nil {
+			return
+		}
+		if orders >= extraMaxOrders {
+			e.logf("tls: %d certificate orders this check; the rest wait for the next check", orders)
 			return
 		}
 		now := e.now()
@@ -147,6 +202,7 @@ func (e *ExtraManager) CheckOnce(ctx context.Context) {
 		if !e.pointsHere(ctx, name, pubs) {
 			continue
 		}
+		orders++
 		if err := e.obtain(ctx, name, dir); err != nil {
 			e.mu.Lock()
 			if e.failed == nil {
@@ -164,7 +220,8 @@ func (e *ExtraManager) CheckOnce(ctx context.Context) {
 	}
 }
 
-// pointsHere reports whether name resolves to at least one public IP.
+// pointsHere reports whether name resolves, and resolves only, to public IPs
+// of this server: an address elsewhere could fail HTTP-01 validation.
 func (e *ExtraManager) pointsHere(ctx context.Context, name string, pubs map[string]bool) bool {
 	lctx, cancel := context.WithTimeout(ctx, extraLookupTimeout)
 	defer cancel()
@@ -172,12 +229,15 @@ func (e *ExtraManager) pointsHere(ctx context.Context, name string, pubs map[str
 	if err != nil {
 		return false
 	}
+	if len(addrs) == 0 {
+		return false
+	}
 	for _, a := range addrs {
-		if ip := net.ParseIP(a); ip != nil && pubs[ip.String()] {
-			return true
+		if ip := net.ParseIP(a); ip == nil || !pubs[ip.String()] {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func (e *ExtraManager) obtain(ctx context.Context, name, dir string) error {
@@ -214,6 +274,13 @@ func validExtraName(name string) bool {
 		}
 	}
 	return true
+}
+
+// forgetExtra drops a cached extra pair.
+func (s *CertSource) forgetExtra(name string) {
+	s.mu.Lock()
+	delete(s.extra, name)
+	s.mu.Unlock()
 }
 
 // cachedPair is a loaded pair and the fullchain.pem stat it was loaded from.

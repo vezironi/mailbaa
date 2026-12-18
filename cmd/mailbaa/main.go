@@ -340,9 +340,13 @@ func runServe(args []string, stdout io.Writer) int {
 
 	httpSrv := newServer(newHTTPRedirectHandler(hostname, challenge, web.AutoconfigHandler(st)))
 	httpsSrv := newServer(h)
+	certSrc := tlscert.NewCertSource(cfg.CertsDir)
+	if extra != nil {
+		extra.Source = certSrc
+	}
 	httpsSrv.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS12,
-		GetCertificate: tlscert.NewCertSource(cfg.CertsDir).GetCertificate,
+		GetCertificate: certSrc.GetCertificate,
 	}
 
 	// Bind both ports before serving so bind errors surface immediately and

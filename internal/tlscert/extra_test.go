@@ -228,3 +228,92 @@ func TestExtraNoPublicIPs(t *testing.T) {
 		t.Errorf("no log line: %q", logs.String())
 	}
 }
+
+func TestExtraPrunesStaleNames(t *testing.T) {
+	acme := &fakeACME{t: t}
+	now := testNow
+	e, _ := newExtra(t, acme, &now, []string{"203.0.113.5"})
+	certsDir := filepath.Dir(e.Dir)
+	mc, mk := caSignedPairFor(t, "mail.example.com", time.Now().Add(80*24*time.Hour))
+	if err := WritePair(certsDir, mc, mk); err != nil {
+		t.Fatal(err)
+	}
+	src := NewCertSource(certsDir)
+	e.Source = src
+	sc, sk := caSignedPairFor(t, "autoconfig.eski.com", time.Now().Add(80*24*time.Hour))
+	if err := WritePair(filepath.Join(e.Dir, "autoconfig.eski.com"), sc, sk); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := src.GetCertificate(&tls.ClientHelloInfo{ServerName: "autoconfig.eski.com"}); leafName(t, c) != "autoconfig.eski.com" {
+		t.Fatal("setup: stale pair not served")
+	}
+	// Directories that are not extra names are never touched.
+	if err := os.MkdirAll(filepath.Join(e.Dir, "notes"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	e.CheckOnce(context.Background())
+	if _, err := os.Stat(filepath.Join(e.Dir, "autoconfig.eski.com")); !os.IsNotExist(err) {
+		t.Fatalf("stale name not pruned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.Dir, "notes")); err != nil {
+		t.Fatalf("unrelated dir removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.Dir, "autoconfig.ornek.com")); err != nil {
+		t.Fatalf("current name removed: %v", err)
+	}
+	src.mu.Lock()
+	_, cached := src.extra["autoconfig.eski.com"]
+	src.mu.Unlock()
+	if cached {
+		t.Error("pruned name still cached")
+	}
+	if c, _ := src.GetCertificate(&tls.ClientHelloInfo{ServerName: "autoconfig.eski.com"}); leafName(t, c) != "mail.example.com" {
+		t.Error("pruned name still served")
+	}
+
+	// A failing domain listing must not prune anything.
+	e.Domains = func() ([]string, error) { return nil, errors.New("db locked") }
+	e.CheckOnce(context.Background())
+	if _, err := os.Stat(filepath.Join(e.Dir, "autoconfig.ornek.com")); err != nil {
+		t.Fatalf("pruned on listing error: %v", err)
+	}
+}
+
+func TestExtraOrderCapPerRun(t *testing.T) {
+	acme := &fakeACME{t: t}
+	now := testNow
+	e, _ := newExtra(t, acme, &now, []string{"203.0.113.5"})
+	var domains []string
+	res := fakeResolver{}
+	for i := range 30 {
+		d := fmt.Sprintf("d%02d.com", i)
+		domains = append(domains, d)
+		res["autoconfig."+d] = []string{"203.0.113.5"}
+		res["autodiscover."+d] = []string{"203.0.113.5"}
+	}
+	e.Domains = func() ([]string, error) { return domains, nil }
+	e.Resolver = res
+	e.CheckOnce(context.Background())
+	if got := len(acme.take()); got != 50 {
+		t.Fatalf("first run ordered %d, want 50", got)
+	}
+	e.CheckOnce(context.Background())
+	if got := len(acme.take()); got != 10 {
+		t.Fatalf("second run ordered %d, want 10", got)
+	}
+}
+
+func TestExtraRequiresAllAddressesOurs(t *testing.T) {
+	acme := &fakeACME{t: t}
+	now := testNow
+	e, _ := newExtra(t, acme, &now, []string{"203.0.113.5"})
+	e.Domains = func() ([]string, error) { return []string{"ornek.com"}, nil }
+	e.Resolver = fakeResolver{
+		"autoconfig.ornek.com":   {"203.0.113.5", "198.51.100.9"}, // partly elsewhere
+		"autodiscover.ornek.com": {"203.0.113.5"},
+	}
+	e.CheckOnce(context.Background())
+	if got := acme.take(); !reflect.DeepEqual(got, []string{"autodiscover.ornek.com"}) {
+		t.Fatalf("obtained %v", got)
+	}
+}
