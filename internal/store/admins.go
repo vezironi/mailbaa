@@ -235,20 +235,30 @@ func (s *Store) UpdateAdmin(a Admin) error {
 	return tx.Commit()
 }
 
-// SetAdminPassword replaces the admin's password hash.
-func (s *Store) SetAdminPassword(id int64, pw string) error {
+// SetAdminPassword replaces the admin's password hash and ends all of the
+// admin's panel sessions except the one whose token hash is keepSession
+// (empty: end them all), so a changed password locks out old logins.
+func (s *Store) SetAdminPassword(id int64, pw, keepSession string) error {
 	hash, err := passwd.Hash(pw)
 	if err != nil {
 		return err
 	}
-	res, err := s.DB.Exec(`UPDATE admins SET password_hash=? WHERE id=?`, hash, id)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE admins SET password_hash=? WHERE id=?`, hash, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE admin_id=? AND token_hash<>?`, id, keepSession); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteAdmin removes an admin; the last active super admin is protected.

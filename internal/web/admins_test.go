@@ -103,3 +103,24 @@ func TestAdminUnknownIDPasswordDelete404(t *testing.T) {
 	expectStatus(t, e.post(s, "/admins/9999/password", url.Values{"password": {"password123"}}), 404, "password")
 	expectStatus(t, e.post(s, "/admins/9999/delete", nil), 404, "delete")
 }
+
+func TestPasswordChangeEndsOtherSessions(t *testing.T) {
+	e := newScoped(t)
+	self1 := e.loginAs("admin")
+	self2 := e.loginAs("admin")
+	dad := e.loginAs("dadmin")
+
+	// Changing another admin's password ends all of that admin's sessions.
+	d, _ := e.st.GetAdminByUsername("dadmin")
+	path := "/admins/" + strconv.FormatInt(d.ID, 10) + "/password"
+	expectStatus(t, e.post(self1, path, url.Values{"password": {"newpassword1"}}), 303, "change other")
+	expectStatus(t, e.get("/", dad.c), 303, "dadmin old session")
+	expectStatus(t, e.get("/", self2.c), 200, "unrelated session")
+
+	// Changing one's own password keeps the current session only.
+	a, _ := e.st.GetAdminByUsername("admin")
+	path = "/admins/" + strconv.FormatInt(a.ID, 10) + "/password"
+	expectStatus(t, e.post(self1, path, url.Values{"password": {"newpassword2"}}), 303, "change self")
+	expectStatus(t, e.get("/", self1.c), 200, "current session")
+	expectStatus(t, e.get("/", self2.c), 303, "other own session")
+}

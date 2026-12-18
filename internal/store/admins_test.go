@@ -124,7 +124,7 @@ func TestAdminDuplicateAndPassword(t *testing.T) {
 	if _, err := s.CreateAdmin("X", "password123", "super", nil); !errors.Is(err, ErrExists) {
 		t.Fatalf("dup: %v", err)
 	}
-	if err := s.SetAdminPassword(a.ID, "newpassword456"); err != nil {
+	if err := s.SetAdminPassword(a.ID, "newpassword456", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CheckAdminLogin("x", "newpassword456"); err != nil {
@@ -133,7 +133,7 @@ func TestAdminDuplicateAndPassword(t *testing.T) {
 	if _, err := s.CheckAdminLogin("x", "password123"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("old password still works")
 	}
-	if err := s.SetAdminPassword(999, "newpassword456"); !errors.Is(err, ErrNotFound) {
+	if err := s.SetAdminPassword(999, "newpassword456", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("%v", err)
 	}
 	l, err := s.ListAdmins()
@@ -174,5 +174,61 @@ func TestAdminNonexistentDomainID(t *testing.T) {
 	g, _ := s.GetAdmin(a.ID)
 	if len(g.DomainIDs) != 1 || g.DomainIDs[0] != d.ID {
 		t.Fatalf("update must roll back: %+v", g)
+	}
+}
+
+func addSession(t *testing.T, s *Store, hash string, adminID int64) {
+	t.Helper()
+	if _, err := s.DB.Exec(`INSERT INTO sessions(token_hash, admin_id, csrf, expires_at) VALUES(?,?,?,?)`,
+		hash, adminID, "csrf", "2099-01-01 00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sessionHashes(t *testing.T, s *Store) map[string]bool {
+	t.Helper()
+	rows, err := s.DB.Query(`SELECT token_hash FROM sessions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		out[h] = true
+	}
+	return out
+}
+
+func TestSetAdminPasswordDropsSessions(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAdmin("a", "password123", "super", nil)
+	b, _ := s.CreateAdmin("b", "password123", "super", nil)
+	addSession(t, s, "a1", a.ID)
+	addSession(t, s, "a2", a.ID)
+	addSession(t, s, "b1", b.ID)
+	if err := s.SetAdminPassword(a.ID, "newpassword456", ""); err != nil {
+		t.Fatal(err)
+	}
+	got := sessionHashes(t, s)
+	if got["a1"] || got["a2"] || !got["b1"] {
+		t.Fatalf("sessions after change: %v", got)
+	}
+}
+
+func TestSetAdminPasswordKeepsCurrentSession(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAdmin("a", "password123", "super", nil)
+	addSession(t, s, "a1", a.ID)
+	addSession(t, s, "a2", a.ID)
+	if err := s.SetAdminPassword(a.ID, "newpassword456", "a1"); err != nil {
+		t.Fatal(err)
+	}
+	got := sessionHashes(t, s)
+	if !got["a1"] || got["a2"] {
+		t.Fatalf("sessions after change: %v", got)
 	}
 }

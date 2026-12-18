@@ -213,7 +213,13 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 		s.httpError(w, r, http.StatusBadRequest, "error.bad_request")
 		return
 	}
-	err := s.store.SetAdminPassword(a.ID, r.PostForm.Get("password"))
+	// Other sessions of the target admin end; an admin changing their own
+	// password keeps the current session.
+	keep := ""
+	if me, ok := adminFrom(r); ok && me.ID == a.ID {
+		keep = sessionFrom(r).tokenHash
+	}
+	err := s.store.SetAdminPassword(a.ID, r.PostForm.Get("password"), keep)
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
 		return
