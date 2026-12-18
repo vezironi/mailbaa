@@ -6,13 +6,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -20,7 +23,7 @@ import (
 
 // ownPNG matches the files this program writes; only those are removed
 // before a run, never anything else in the output directory.
-var ownPNG = regexp.MustCompile(`^\d{2}-(login|mailbox-login|overview|overview-menu|domains|domain|domain-long|mailbox|admins|settings|queue|account|domainadmin-overview|domainadmin-menu)-(desktop|tablet|mobile)\.png$`)
+var ownPNG = regexp.MustCompile(`^\d{2}-(login|mailbox-login|overview|overview-menu|overview-agentdown|domains|domain|domain-long|mailbox|admins|settings|queue|account|domainadmin-overview|domainadmin-menu)-(desktop|tablet|mobile)\.png$`)
 
 func removeOwn(dir string) {
 	ents, err := os.ReadDir(dir)
@@ -56,11 +59,53 @@ const (
 	password    = "password123"
 )
 
+// agentDown makes the fake agent answer 503 (the "agent unreachable" shots).
+var agentDown atomic.Bool
+
+// fakeAgent stands in for both mailbaa-agents (the container maps the
+// postfix and dovecot hostnames to 127.0.0.1): quota usage for the seeded
+// mailboxes and two deferred messages. Screenshot seed data only.
+func fakeAgent(addr string) {
+	mib := int64(1 << 20)
+	quota := []map[string]any{
+		{"address": "ali@" + shortDomain, "bytes": 734 * mib},
+		{"address": "ayse@" + shortDomain, "bytes": 1331 * mib},
+		{"address": "destek@" + shortDomain, "bytes": 96 * mib},
+		{"address": "fatura@" + shortDomain, "bytes": 12 * mib},
+		{"address": "bilgi-islem-departmani-duyurulari@" + longDomain, "bytes": 220 * mib},
+		{"address": "info@xn--irket-idb.com.tr", "bytes": 3 * mib},
+	}
+	now := time.Now().Unix()
+	queue := []map[string]any{
+		{"id": "4F2A91C03B", "queue": "deferred", "sender": "ali@" + shortDomain, "recipients": []string{"satis@example.net"},
+			"size": 48213, "arrival": now - 3600, "reason": "connect to mx.example.net[192.0.2.25]:25: Connection timed out"},
+		{"id": "7D1E55B2A9", "queue": "deferred", "sender": "destek@" + shortDomain, "recipients": []string{"musteri@example.org"},
+			"size": 9120, "arrival": now - 600, "reason": "host mx.example.org[198.51.100.7] said: 450 4.2.0 Mailbox busy"},
+	}
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, v any) {
+		if agentDown.Load() {
+			http.Error(w, `{"error":"down"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("GET /quota", func(w http.ResponseWriter, r *http.Request) { reply(w, quota) })
+	mux.HandleFunc("GET /queue", func(w http.ResponseWriter, r *http.Request) { reply(w, queue) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { reply(w, map[string]any{}) })
+	go func() { log.Fatal(http.ListenAndServe(addr, mux)) }()
+}
+
 func main() {
 	base := flag.String("base", "http://localhost:8080", "panel URL (must be localhost: the session cookie is Secure)")
 	out := flag.String("out", "/out", "output directory")
 	chrome := flag.String("chrome", "/usr/bin/chromium", "Chromium binary")
+	agentAddr := flag.String("agent", "", "serve a fake mailbaa-agent on this address (empty: none)")
 	flag.Parse()
+	if *agentAddr != "" {
+		fakeAgent(*agentAddr)
+	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		log.Fatal(err)
 	}
@@ -225,6 +270,9 @@ func (r *runner) run() {
 
 	r.shot("overview", "/", "")
 	r.shot("overview-menu", "/", "mobile", chromedp.Click(".menu-btn", chromedp.ByQuery))
+	agentDown.Store(true)
+	r.shot("overview-agentdown", "/", "desktop")
+	agentDown.Store(false)
 	r.shot("domains", "/domains", "")
 	r.shot("domain", "/domains/"+short, "")
 	r.shot("domain-long", "/domains/"+long, "")

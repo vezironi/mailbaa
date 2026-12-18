@@ -64,8 +64,18 @@ func (f *fakeAgent) DeleteDomainDir(_ context.Context, domain string) (string, e
 
 func (f *fakeAgent) ApplyRelay(context.Context) error { return f.rec("relay") }
 
+// withAgents installs the fakes; a nil one means "no agent" (an untyped
+// nil interface, not a nil *fakeAgent).
 func withAgents(pf, dv *fakeAgent) func(*Config) {
-	return func(c *Config) { c.Agents = Agents{Postfix: pf, Dovecot: dv} }
+	return func(c *Config) {
+		c.Agents = Agents{}
+		if pf != nil {
+			c.Agents.Postfix = pf
+		}
+		if dv != nil {
+			c.Agents.Dovecot = dv
+		}
+	}
 }
 
 func TestQueueSuperOnly(t *testing.T) {
@@ -94,6 +104,7 @@ func TestQueueDeletePassesValidatedID(t *testing.T) {
 	pf := &fakeAgent{}
 	e := newEnvWith(t, withAgents(pf, nil))
 	su := e.loginAs("admin")
+	pf.calls = nil // the overview loaded by loginAs reads the queue
 	if res := e.post(su, "/queue/ABC123/delete", nil); res.StatusCode != 303 {
 		t.Fatalf("delete: %d", res.StatusCode)
 	}

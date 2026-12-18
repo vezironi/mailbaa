@@ -17,6 +17,41 @@
   </tbody>
 </table></div>
 {{end}}
+{{define "unknown"}}{{/* . is the language */}}<span aria-hidden="true">—</span><span class="sr-only">{{t . "overview.unknown"}}</span>{{end}}
+{{define "domaintable"}}{{/* . is the pageData of the overview or the domain list */}}
+{{if .Data.Domains}}
+<div class="table-wrap" id="domain-table"><table class="data domains">
+  <thead><tr>
+    <th scope="col">{{t .Lang "domains.col_name"}}</th>
+    <th scope="col" class="num">{{t .Lang "domains.col_mailboxes"}}</th>
+    <th scope="col" class="num">{{t .Lang "domains.col_usage"}}</th>
+    <th scope="col">{{t .Lang "domains.col_dns"}}</th>
+    <th scope="col"><span class="sr-only">{{t .Lang "domains.open"}}</span></th>
+  </tr></thead>
+  <tbody>
+  {{range .Data.Domains}}
+  <tr{{if not .Domain.Active}} class="inactive"{{end}}>
+    <td><a href="/domains/{{.Domain.ID}}">{{.Domain.DisplayName}}</a>{{if not .Domain.Active}} <span class="tag">{{t $.Lang "common.inactive"}}</span>{{end}}</td>
+    <td class="num" data-label="{{t $.Lang "domains.col_mailboxes"}}">{{.Mailboxes}}{{if .Domain.MaxMailboxes}}<span class="muted"> / {{.Domain.MaxMailboxes}}</span>{{end}}</td>
+    <td class="num" data-label="{{t $.Lang "domains.col_usage"}}">{{if .UsedKnown}}{{size .Used}}{{else}}{{template "unknown" $.Lang}}{{end}}<span class="muted"> / {{size .Quota}}</span></td>
+    <td class="dns"><a class="badge badge-{{.Check}}" href="/domains/{{.Domain.ID}}#dns-check">{{t $.Lang (printf "check.status.%s" .Check)}}</a></td>
+    <td class="row-action"><a class="btn btn-secondary btn-sm" href="/domains/{{.Domain.ID}}">{{t $.Lang "domains.open"}}<span class="sr-only"> {{.Domain.DisplayName}}</span></a></td>
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{else}}
+<div class="empty" id="domain-table">
+  <h2>{{t .Lang "overview.empty_title"}}</h2>
+  {{if .Data.CanCreate}}
+  <p>{{t .Lang "overview.empty_super"}}</p>
+  <a class="btn btn-primary" href="/domains/new">{{template "icon" "plus"}}<span>{{t .Lang "domains.new"}}</span></a>
+  {{else}}
+  <p>{{t .Lang "domains.empty"}} {{t .Lang "overview.empty_domain"}}</p>
+  {{end}}
+</div>
+{{end}}
+{{end}}
 {{define "icon"}}<svg class="icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#i-{{.}}"/></svg>{{end}}
 {{define "layout"}}<!DOCTYPE html>
 <html lang="{{.Lang}}">

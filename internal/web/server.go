@@ -182,7 +182,7 @@ func (s *Server) routes() {
 
 	// Domains, mailboxes, aliases (handlers_*.go). Every handler checks the
 	// principal's domain scope itself; see handlers_common.go.
-	s.app.HandleFunc("GET /{$}", s.handleDomains)
+	s.app.HandleFunc("GET /{$}", s.handleOverview)
 	s.app.HandleFunc("GET /domains", s.handleDomains)
 	s.app.HandleFunc("GET /domains/new", s.handleDomainNew)
 	s.app.HandleFunc("POST /domains", s.handleDomainCreate)
@@ -272,7 +272,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func mustParseTemplates() map[string]*template.Template {
-	funcs := template.FuncMap{"t": i18n.T, "mib": mib, "uaddr": uaddr,
+	funcs := template.FuncMap{"t": i18n.T, "mib": mib, "uaddr": uaddr, "size": humanSize,
 		"kib": func(b int64) int64 { return (b + 1023) >> 10 }}
 	pages, err := fs.Glob(templateFS, "templates/*.html")
 	if err != nil {
@@ -312,7 +312,7 @@ type pageData struct {
 // navByTemplate maps a template name to its menu item; navKey applies the
 // few path-dependent exceptions.
 var navByTemplate = map[string]string{
-	"domains": "domains", "domain": "domains", "domain_new": "domains", "mailbox": "domains",
+	"overview": "overview", "domains": "domains", "domain": "domains", "domain_new": "domains", "mailbox": "domains",
 	"dns": "domains", "dns_preview": "domains", "dns_result": "domains",
 	"queue": "queue", "logs": "logs", "resources": "resources", "security": "security",
 	"admins": "admins", "cftokens": "cloudflare",
@@ -360,7 +360,8 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		pd.LoggedIn = true
 		pd.Username = sc.admin.Username
 		pd.Principal = sc.principal
-		if pd.Principal.IsSuper() && (r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/settings")) {
+		// The overview shows the warning in its own alerts card.
+		if pd.Principal.IsSuper() && strings.HasPrefix(r.URL.Path, "/settings") {
 			pd.CertWarn = s.proxyCertWarning()
 		}
 	}

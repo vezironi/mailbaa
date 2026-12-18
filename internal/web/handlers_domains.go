@@ -17,6 +17,8 @@ type domainRow struct {
 	Domain    store.Domain
 	Mailboxes int64
 	Quota     int64  // sum of mailbox quotas, bytes
+	Used      int64  // quota usage reported by the agent, bytes
+	UsedKnown bool   // false when the agent did not answer
 	Check     string // worst status of the last DNS check: ok, warn, fail; none
 }
 
@@ -131,34 +133,19 @@ func applyDomainForm(d *store.Domain, form url.Values, limits bool) error {
 	return nil
 }
 
-// GET / — the domains the principal may manage.
+// GET /domains — the domains the principal may manage (the same table as
+// the overview, without the summary).
 func (s *Server) handleDomains(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	domains, err := s.svcListDomains(p)
+	var usage map[string]int64
+	if snap := s.fetchAgents(r, false); snap.UsageErr == "" {
+		usage = snap.Usage
+	}
+	rows, err := s.domainRows(r, usage)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	stats, err := s.store.MailboxStats()
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	page := domainsPage{CanCreate: p.CanCreateDomain(), Warn: warnKey(r)}
-	for _, d := range domains {
-		st := stats[d.ID]
-		row := domainRow{Domain: d, Mailboxes: st.Count, Quota: st.Quota, Check: "none"}
-		rep, ok, err := s.store.LastDNSCheck(d.ID)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		if ok {
-			row.Check = string(rep.Worst())
-		}
-		page.Domains = append(page.Domains, row)
-	}
-	s.render(w, r, http.StatusOK, "domains", page)
+	s.render(w, r, http.StatusOK, "domains", domainsPage{Domains: rows, CanCreate: principal(r).CanCreateDomain(), Warn: warnKey(r)})
 }
 
 type domainNewPage struct {

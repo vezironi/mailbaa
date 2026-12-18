@@ -213,17 +213,53 @@ body.shell { background: var(--surface); }
 .card-footer { display: flex; justify-content: flex-end; gap: var(--s2); padding: var(--s4) var(--s6); border-top: 1px solid var(--line); background: var(--surface-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 .card > .table-wrap { border: 0; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 
-/* Stats: number first, label under it. */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s4); margin-bottom: var(--s6); }
-.stat { padding: var(--s5); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
-.stat-value { display: block; font-size: 1.75rem; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.stat-label { display: block; margin-top: var(--s1); color: var(--muted); font-size: var(--fs-sm); }
-.stat a { color: inherit; }
+/* Stats: one strip split by hairlines (the 1px gaps show the strip's line
+   color), label, number, then one line of context. One row from 720px,
+   two columns below; an odd last cell spans the row. */
+.stats {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px;
+  margin: 0 0 var(--s6);
+  background: var(--line); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden;
+}
+.stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+@media (min-width: 720px) {
+  .stats { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .stat:last-child:nth-child(odd) { grid-column: auto; }
+}
+.stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: var(--s4) var(--s5) var(--s5); background: var(--surface); }
+.stat dt, .stat dd { margin: 0; }
+.stat-label { color: var(--text-2); font-size: var(--fs-sm); font-weight: 500; }
+.stat .stat-value { margin-top: var(--s1); font-size: 1.75rem; font-weight: 600; line-height: 1.15; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stat-value.unknown { color: var(--muted); font-weight: 400; }
+.stat-sub { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.stat .is-warn { color: var(--warn); }
+.stat .is-fail { color: var(--fail); }
+
+/* "Needs attention": severity tag, message, the place to fix it. */
+.content > section.card { padding: 0; }
+.attention-list { list-style: none; margin: 0; padding: 0; }
+.attention-list li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) auto; align-items: center; gap: var(--s4); padding: var(--s3) var(--s6); }
+.attention-list li + li { border-top: 1px solid var(--line); }
+.attention-list p { margin: 0; max-width: 75ch; }
+.sev { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 600; }
+.sev::before { content: ""; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.sev-fail { color: var(--fail); }
+.sev-fail::before { background: var(--fail-dot); }
+.sev-warn { color: var(--warn); }
+.sev-warn::before { background: var(--warn-dot); }
+@media (max-width: 599.98px) {
+  .attention-list li { grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s4); }
+  .attention-list .btn { justify-self: start; }
+}
+
+/* A neutral label next to a name ("Pasif"). */
+.tag { display: inline-block; margin-left: var(--s2); padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--muted); font-size: var(--fs-xs); font-weight: 500; line-height: 1.5; vertical-align: 1px; }
 
 /* Empty state */
 .empty { padding: var(--s10) var(--s6); text-align: center; color: var(--muted); }
 .empty h2, .empty h3 { color: var(--text); margin-bottom: var(--s1); }
 .empty .btn { margin-top: var(--s4); }
+.empty p { margin-left: auto; margin-right: auto; }
 
 /* ---------- Tables ---------- */
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); }
@@ -241,8 +277,8 @@ td .inline + .inline { margin-left: var(--s1); }
 /* Domain and mailbox names (64+ characters) may break anywhere, but keep
    a readable column; other cells keep their words whole, and the box
    scrolls when the table is wider than the screen. */
-.table-wrap td > a[href^="/domains/"]:not(.badge), .table-wrap td > a[href^="/mailboxes/"] { overflow-wrap: anywhere; }
-.table-wrap td:has(> a[href^="/domains/"]:not(.badge), > a[href^="/mailboxes/"]) { min-width: 12rem; }
+.table-wrap td > a[href^="/domains/"]:not(.badge):not(.btn), .table-wrap td > a[href^="/mailboxes/"]:not(.btn) { overflow-wrap: anywhere; }
+.table-wrap td:has(> a[href^="/domains/"]:not(.badge):not(.btn), > a[href^="/mailboxes/"]:not(.btn)) { min-width: 12rem; }
 /* Break-anywhere values (DKIM keys) would otherwise shrink their column
    to one character inside the scrolling box. */
 .table-wrap td:has(> code.wrap) { min-width: 18rem; }
@@ -250,6 +286,24 @@ td .inline + .inline { margin-left: var(--s1); }
 .content > section > .table-wrap { margin-bottom: var(--s5); border-radius: var(--radius); }
 .content > section > .table-wrap:last-child { margin-bottom: 0; }
 table.data td { vertical-align: middle; }
+td.num .muted, th.num { white-space: nowrap; }
+td.row-action { width: 1%; text-align: right; white-space: nowrap; }
+table.domains tr.inactive td > a:not(.badge):not(.btn) { color: var(--text-2); }
+/* Phones: each domain becomes a two-line row (name, then the numbers
+   with their column names and the DNS badge) so nothing hides behind a
+   sideways scroll; the name is the link, so the "Aç" button goes. */
+@media (max-width: 599.98px) {
+  table.domains thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.domains, table.domains tbody { display: block; }
+  table.domains tr { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: end; gap: var(--s2) var(--s5); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+  table.domains tbody tr:last-child { border-bottom: 0; }
+  table.domains td { display: block; padding: 0; border: 0; min-width: 0; text-align: left; }
+  table.domains td:first-child { grid-column: 1 / -1; font-weight: 500; }
+  table.domains td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--fs-xs); }
+  table.domains td.dns { justify-self: end; }
+  table.domains td.row-action { display: none; }
+}
+.card > .empty { padding-top: var(--s8); padding-bottom: var(--s8); }
 td fieldset { border: 0; margin: var(--s2) 0; padding: 0; }
 td fieldset label { display: flex; align-items: center; gap: var(--s2); margin: 2px 0; font-weight: 400; }
 td select, td input:not([type="checkbox"]):not([type="radio"]) { width: auto; max-width: 100%; }

@@ -1,32 +1,9 @@
 {{define "title"}}{{t .Lang "domains.title"}}{{end}}
 {{define "content"}}
-<div class="head">
+<div class="page-header">
   <h1>{{t .Lang "domains.title"}}</h1>
-  {{if .Data.CanCreate}}<a class="button" href="/domains/new">{{t .Lang "domains.new"}}</a>{{end}}
+  {{if and .Data.CanCreate .Data.Domains}}<div class="page-actions"><a class="btn btn-primary" href="/domains/new">{{template "icon" "plus"}}<span>{{t .Lang "domains.new"}}</span></a></div>{{end}}
 </div>
-{{with .Data.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
-{{if .Data.Domains}}
-<div class="table-wrap"><table>
-  <thead><tr>
-    <th>{{t .Lang "domains.col_name"}}</th>
-    <th>{{t .Lang "domains.col_mailboxes"}}</th>
-    <th>{{t .Lang "domains.col_quota"}}</th>
-    <th>{{t .Lang "domains.col_status"}}</th>
-    <th>{{t .Lang "domains.col_dns"}}</th>
-  </tr></thead>
-  <tbody>
-  {{range .Data.Domains}}
-  <tr>
-    <td><a href="/domains/{{.Domain.ID}}">{{.Domain.DisplayName}}</a></td>
-    <td>{{.Mailboxes}}{{if .Domain.MaxMailboxes}} / {{.Domain.MaxMailboxes}}{{end}}</td>
-    <td>{{mib .Quota}} MiB{{if .Domain.MaxTotalQuota}} / {{mib .Domain.MaxTotalQuota}} MiB{{end}}</td>
-    <td>{{if .Domain.Active}}{{t $.Lang "common.active"}}{{else}}{{t $.Lang "common.inactive"}}{{end}}</td>
-    <td><a class="badge badge-{{.Check}}" href="/domains/{{.Domain.ID}}#dns-check">{{t $.Lang (printf "check.status.%s" .Check)}}</a></td>
-  </tr>
-  {{end}}
-  </tbody>
-</table></div>
-{{else}}
-<p class="muted">{{t .Lang "domains.empty"}}</p>
-{{end}}
+{{with .Data.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
+{{if .Data.Domains}}{{template "domaintable" .}}{{else}}<div class="card">{{template "domaintable" .}}</div>{{end}}
 {{end}}
