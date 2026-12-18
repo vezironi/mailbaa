@@ -91,8 +91,7 @@ func (s *Server) handleCFTokenCreate(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := s.cfg.NewCF(tok).VerifyToken(ctx); err != nil {
-		var ae *cloudflare.APIError
-		if errors.Is(err, cloudflare.ErrUnauthorized) || errors.As(err, &ae) {
+		if errors.Is(err, cloudflare.ErrUnauthorized) {
 			fail(http.StatusUnprocessableEntity, "error.cf_token_invalid")
 			return
 		}

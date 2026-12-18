@@ -56,6 +56,7 @@ type Record struct {
 	Proxied  *bool    `json:"proxied,omitempty"`
 	Priority *uint16  `json:"priority,omitempty"`
 	Data     *SRVData `json:"data,omitempty"`
+	Comment  string   `json:"comment,omitempty"`
 }
 
 // NewRecord returns a record with TTL auto (1) and proxied=false.

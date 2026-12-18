@@ -129,7 +129,7 @@ func TestListRecordsPaginates(t *testing.T) {
 		}
 		writeJSON(w, 200, map[string]any{"success": true,
 			"result": []any{
-				map[string]any{"id": "r1", "type": "TXT", "name": "ornek.com", "content": "v=spf1", "ttl": 1, "proxied": false},
+				map[string]any{"id": "r1", "type": "TXT", "name": "ornek.com", "content": "v=spf1", "ttl": 1, "proxied": false, "comment": "by hand"},
 				map[string]any{"id": "r2", "type": "SRV", "name": "_submissions._tcp.ornek.com", "ttl": 1,
 					"data": map[string]any{"priority": 0, "weight": 1, "port": 465, "target": "mail.x.com"}},
 			},
@@ -150,6 +150,9 @@ func TestListRecordsPaginates(t *testing.T) {
 	}
 	if recs[0].Proxied == nil || *recs[0].Proxied {
 		t.Fatalf("proxied %+v", recs[0])
+	}
+	if recs[0].Comment != "by hand" {
+		t.Fatalf("comment %+v", recs[0])
 	}
 }
 
@@ -184,6 +187,29 @@ func TestCreateSRVBody(t *testing.T) {
 	}
 	if _, has := body["priority"]; has {
 		t.Fatal("nil priority must be omitted")
+	}
+	if _, has := body["comment"]; has {
+		t.Fatal("empty comment must be omitted")
+	}
+}
+
+func TestUpdateKeepsComment(t *testing.T) {
+	var body map[string]any
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PUT" || r.URL.Path != "/zones/z1/dns_records/r9" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		writeJSON(w, 200, map[string]any{"success": true, "result": map[string]any{"id": "r9"}})
+	})
+	r := NewRecord("TXT", "a.ornek.com", "x")
+	r.TTL, r.Comment = 3600, "keep me"
+	if err := c.UpdateRecord(context.Background(), "z1", "r9", r); err != nil {
+		t.Fatal(err)
+	}
+	if body["comment"] != "keep me" || body["ttl"] != float64(3600) {
+		t.Fatalf("body %v", body)
 	}
 }
 

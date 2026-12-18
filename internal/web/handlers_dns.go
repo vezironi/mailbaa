@@ -62,10 +62,27 @@ type planRow struct {
 	Action dnsplan.Action
 }
 
+// planWarning is a domain alias whose zone could not be used; its records
+// are left out of the plan.
+type planWarning struct{ Key, Name string }
+
 type computedPlan struct {
 	Rows     []planRow
-	Warnings []string // domain/alias names whose zone could not be used
+	Warnings []planWarning
 	Hash     string
+}
+
+// groupWarning maps a zone error of a non-primary group to a warning key,
+// or "" when the error must fail the whole preview.
+func groupWarning(err error) string {
+	var ae *cloudflare.APIError
+	switch {
+	case errors.Is(err, cloudflare.ErrZoneNotFound), errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return "dns.warn.zone_not_found"
+	case errors.Is(err, cloudflare.ErrUnauthorized):
+		return "dns.warn.zone_forbidden"
+	}
+	return ""
 }
 
 // planError is a preview failure shown to the user.
@@ -92,15 +109,26 @@ func cfErrorKey(err error) string {
 func (s *Server) computePlan(ctx context.Context, prov dnsProvider, t dnsTarget) (computedPlan, *planError) {
 	var cp computedPlan
 	h := sha256.New()
+	warn := func(g wantGroup, err error) bool {
+		if g.Primary {
+			return false
+		}
+		key := groupWarning(err)
+		if key == "" {
+			return false
+		}
+		cp.Warnings = append(cp.Warnings, planWarning{Key: key, Name: g.Name})
+		fmt.Fprintf(h, "warn %q %q\n", key, g.Name)
+		return true
+	}
+groups:
 	for _, g := range t.Groups {
 		zone, err := prov.FindZone(ctx, g.Name)
 		if err != nil {
-			key := cfErrorKey(err)
-			if !g.Primary && (key == "dns.error.zone_not_found" || key == "dns.error.cf_forbidden") {
-				cp.Warnings = append(cp.Warnings, g.Name)
-				fmt.Fprintf(h, "warn %q\n", g.Name)
+			if warn(g, err) {
 				continue
 			}
+			key := cfErrorKey(err)
 			if key == "dns.error.cf_failed" || key == "dns.error.cf_api" {
 				log.Printf("web: dns preview %s: find zone %s: %v", t.Label, g.Name, err)
 				return cp, &planError{Status: http.StatusBadGateway, Key: "dns.error.cf_failed"}
@@ -116,6 +144,9 @@ func (s *Server) computePlan(ctx context.Context, prov dnsProvider, t dnsTarget)
 			seen[w.Name] = true
 			recs, err := prov.ListRecords(ctx, zone.ID, w.Name)
 			if err != nil {
+				if warn(g, err) {
+					continue groups
+				}
 				key := cfErrorKey(err)
 				if key != "dns.error.cf_forbidden" {
 					log.Printf("web: dns preview %s: list %s: %v", t.Label, w.Name, err)
@@ -158,17 +189,39 @@ func conflictChoices(a dnsplan.Action) []string {
 			out = append(out, choiceOverwrite)
 		}
 	case "dns.reason.other_mx":
-		ours := false
-		for _, r := range append([]cloudflare.Record{*a.Existing}, a.Others...) {
-			if strings.EqualFold(strings.TrimSuffix(r.Content, "."), a.Want.Content) {
-				ours = true
-			}
-		}
-		if !ours {
+		if !mxOursPresent(a) {
 			out = append(out, choiceAdd)
 		}
 	}
 	return out
+}
+
+// mxOursPresent reports whether an other_mx conflict already has our MX.
+func mxOursPresent(a dnsplan.Action) bool {
+	recs := a.Others
+	if a.Existing != nil {
+		recs = append([]cloudflare.Record{*a.Existing}, recs...)
+	}
+	for _, r := range recs {
+		if strings.EqualFold(strings.TrimSuffix(r.Content, "."), a.Want.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// updateOf builds the PUT for an existing record: our record, but with the
+// existing TTL and comment kept (tags are not carried over).
+func updateOf(a dnsplan.Action, content string) *writeOp {
+	rec := a.Want.Record()
+	if content != "" {
+		rec.Content = content
+	}
+	if a.Existing.TTL > 0 {
+		rec.TTL = a.Existing.TTL
+	}
+	rec.Comment = a.Existing.Comment
+	return &writeOp{RecordID: a.Existing.ID, Record: rec}
 }
 
 // writeOp is one Cloudflare write.
@@ -178,17 +231,19 @@ type writeOp struct {
 	Record   cloudflare.Record
 }
 
-// decide maps an action and the user's choice to a write, or nil. Records
-// are always built with Want.Record (proxied false, TTL auto).
-func decide(a dnsplan.Action, choice string) *writeOp {
+// decide maps an action and the user's choices to a write, or nil. Records
+// are built with Want.Record (proxied false; TTL auto for creates, the
+// existing TTL for updates). An Update row runs only when its checkbox
+// (update_<i>) was sent; a Conflict only with a choice that was offered.
+func decide(a dnsplan.Action, choice string, updateChecked bool) *writeOp {
 	switch a.Kind {
 	case dnsplan.Create:
 		return &writeOp{Create: true, Record: a.Want.Record()}
 	case dnsplan.Update:
-		if a.Existing == nil || a.Existing.ID == "" {
+		if !updateChecked || a.Existing == nil || a.Existing.ID == "" {
 			return nil
 		}
-		return &writeOp{RecordID: a.Existing.ID, Record: a.Want.Record()}
+		return updateOf(a, "")
 	case dnsplan.Conflict:
 		offered := false
 		for _, c := range conflictChoices(a) {
@@ -199,11 +254,9 @@ func decide(a dnsplan.Action, choice string) *writeOp {
 		}
 		switch choice {
 		case choiceOverwrite:
-			return &writeOp{RecordID: a.Existing.ID, Record: a.Want.Record()}
+			return updateOf(a, "")
 		case choiceMerge:
-			rec := a.Want.Record()
-			rec.Content = a.Suggested
-			return &writeOp{RecordID: a.Existing.ID, Record: rec}
+			return updateOf(a, a.Suggested)
 		case choiceAdd:
 			return &writeOp{Create: true, Record: a.Want.Record()}
 		}
@@ -221,7 +274,10 @@ type planRowView struct {
 	Name      string
 	Value     string
 	Kind      string // i18n key dns.kind.*
+	RawKind   string // create, update, keep, conflict
 	Reason    string
+	ReasonArg any    // optional argument of Reason
+	Old       string // Update rows: the existing record being changed
 	Existing  []string
 	Suggested string
 	Choices   []string
@@ -232,7 +288,7 @@ type dnsPreviewPage struct {
 	TokenID    int64
 	Hash       string
 	Rows       []planRowView
-	Warnings   []string
+	Warnings   []planWarning
 	HasChanges bool
 	Error      string
 	ErrorArg   string
@@ -272,7 +328,20 @@ func previewRows(cp computedPlan) ([]planRowView, bool) {
 		a := pr.Action
 		v := planRowView{
 			Index: i, Group: pr.Group, Purpose: a.Want.Purpose, Type: a.Want.Type, Name: a.Want.Name,
-			Value: wantValue(a.Want), Kind: "dns.kind." + a.Kind.String(), Reason: a.Reason, Suggested: a.Suggested,
+			Value: wantValue(a.Want), Kind: "dns.kind." + a.Kind.String(), RawKind: a.Kind.String(),
+			Reason: a.Reason, Suggested: a.Suggested,
+		}
+		switch a.Reason {
+		case "dns.reason.mx_priority":
+			v.ReasonArg = int(a.Want.Priority)
+		case "dns.reason.other_mx":
+			v.Reason = "dns.reason.other_mx_add"
+			if mxOursPresent(a) {
+				v.Reason = "dns.reason.other_mx_ours"
+			}
+		}
+		if a.Kind == dnsplan.Update && a.Existing != nil {
+			v.Old = recordValue(*a.Existing)
 		}
 		if a.Existing != nil {
 			v.Existing = append(v.Existing, recordValue(*a.Existing))
@@ -281,9 +350,12 @@ func previewRows(cp computedPlan) ([]planRowView, bool) {
 			v.Existing = append(v.Existing, recordValue(o))
 		}
 		if a.Kind == dnsplan.Conflict {
-			v.Choices = conflictChoices(a)
-		}
-		if a.Kind != dnsplan.Keep {
+			// A conflict with nothing to choose is informational only.
+			if c := conflictChoices(a); len(c) > 1 {
+				v.Choices = c
+				changes = true
+			}
+		} else if a.Kind != dnsplan.Keep {
 			changes = true
 		}
 		rows = append(rows, v)
@@ -357,7 +429,8 @@ func (s *Server) dnsApply(w http.ResponseWriter, r *http.Request, t dnsTarget) {
 		return
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), dnsTimeout)
+	// A client disconnect must not cut a batch of writes in half.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), dnsTimeout)
 	defer cancel()
 	cp, perr := s.computePlan(ctx, prov, t)
 	if perr != nil {
@@ -373,7 +446,7 @@ func (s *Server) dnsApply(w http.ResponseWriter, r *http.Request, t dnsTarget) {
 	for i, pr := range cp.Rows {
 		act := pr.Action
 		row := resultRow{Group: pr.Group, Purpose: act.Want.Purpose, Type: act.Want.Type, Name: act.Want.Name}
-		op := decide(act, r.PostForm.Get(fmt.Sprintf("choice_%d", i)))
+		op := decide(act, r.PostForm.Get(fmt.Sprintf("choice_%d", i)), r.PostForm.Get(fmt.Sprintf("update_%d", i)) == "1")
 		switch {
 		case op == nil && act.Kind == dnsplan.Keep:
 			row.Outcome = "dns.result.unchanged"

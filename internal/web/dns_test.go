@@ -40,6 +40,7 @@ type fakeCF struct {
 	updates   []cloudflare.Record
 	writes    int
 	writeErr  func(n int) error // called with the 1-based write number
+	listErr   map[string]error  // by zone id
 }
 
 func newFakeCF() *fakeCF {
@@ -74,6 +75,9 @@ func (f *fakeCF) FindZone(ctx context.Context, name string) (cloudflare.Zone, er
 func (f *fakeCF) ListRecords(ctx context.Context, zoneID, name string) ([]cloudflare.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.listErr[zoneID]; err != nil {
+		return nil, err
+	}
 	var out []cloudflare.Record
 	for _, r := range f.recs[zoneID] {
 		if strings.EqualFold(r.Name, name) {
@@ -224,8 +228,13 @@ func (e *dnsEnv) preview(s session, path string, tokenID int64) string {
 	return expectStatus(e.t, res, 200, "preview "+path)
 }
 
-func (e *dnsEnv) apply(s session, path string, tokenID int64, hash string, choices map[int]string) *http.Response {
+func (e *dnsEnv) apply(s session, path string, tokenID int64, hash string, choices map[int]string, extra ...url.Values) *http.Response {
 	f := url.Values{"token_id": {strconv.FormatInt(tokenID, 10)}, "plan_hash": {hash}}
+	for _, x := range extra {
+		for k, v := range x {
+			f[k] = v
+		}
+	}
 	for i, c := range choices {
 		f.Set(fmt.Sprintf("choice_%d", i), c)
 	}
@@ -575,7 +584,7 @@ func TestApplySecondRunAllKeep(t *testing.T) {
 	writes := e.cf.writes
 
 	page := e.preview(s, e.ownDNS("/preview"), id)
-	if strings.Contains(page, tr("dns.kind.create")) || strings.Contains(page, `name="choice_`) {
+	if strings.Contains(page, `class="kind-create"`) || strings.Contains(page, `name="choice_`) {
 		t.Fatalf("second preview is not all-keep:\n%s", page)
 	}
 	if !strings.Contains(page, tr("dns.no_changes")) {
@@ -783,5 +792,127 @@ func TestDNSPlanKeysTranslated(t *testing.T) {
 	sort.Strings(missing)
 	if len(missing) > 0 {
 		t.Fatalf("untranslated: %v", missing)
+	}
+}
+
+func TestUpdateRowsNeedTheirCheckbox(t *testing.T) {
+	e := newDNSEnv(t)
+	p20 := uint16(20)
+	mx := cloudflare.NewRecord("MX", "own.com", testHost)
+	mx.Priority, mx.TTL, mx.Comment = &p20, 300, "mx-c"
+	mx = e.cf.seed("z-own", mx)
+	dk := cloudflare.NewRecord("TXT", "mb1._domainkey.own.com", "v=DKIM1; k=rsa; p=OLDKEY")
+	dk.TTL, dk.Comment = 3600, "keep me"
+	dk = e.cf.seed("z-own", dk)
+	on := true
+	cn := cloudflare.NewRecord("CNAME", "autoconfig.own.com", testHost)
+	cn.Proxied = &on
+	cn = e.cf.seed("z-own", cn)
+	spf := e.cf.seed("z-own", cloudflare.NewRecord("TXT", "own.com", "v=spf1 a -all"))
+	const rowAutoconfig = 4
+
+	s := e.loginAs("admin")
+	id := e.addToken(s, "t", superToken)
+	page := e.preview(s, e.ownDNS("/preview"), id)
+	for _, i := range []int{rowMX, rowDKIM, rowAutoconfig} {
+		if !regexp.MustCompile(fmt.Sprintf(`name="update_%d" value="1"[^>]*checked`, i)).MatchString(page) {
+			t.Fatalf("update row %d has no checked box:\n%s", i, page)
+		}
+	}
+	if strings.Contains(page, fmt.Sprintf(`name="update_%d"`, rowSPF)) {
+		t.Fatal("checkbox on a non-update row")
+	}
+	for _, want := range []string{
+		tr("dns.update_change", "MX 20 "+testHost, "10 "+testHost),
+		tr("dns.reason.mx_priority", 10),
+		`class="kind-update"`, `class="kind-conflict"`, `class="kind-create"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("preview lacks %q:\n%s", want, page)
+		}
+	}
+
+	// MX and DKIM checked, autoconfig unchecked, a forged update_ on the SPF conflict.
+	hash := planHash(t, page)
+	res := expectStatus(t, e.apply(s, e.ownDNS("/apply"), id, hash, nil, url.Values{
+		fmt.Sprintf("update_%d", rowMX):   {"1"},
+		fmt.Sprintf("update_%d", rowDKIM): {"1"},
+		fmt.Sprintf("update_%d", rowSPF):  {"1"},
+	}), 200, "apply")
+	got := e.cf.find("z-own", "MX", "own.com")
+	if len(got) != 1 || got[0].ID != mx.ID || *got[0].Priority != 10 || got[0].TTL != 300 || got[0].Comment != "mx-c" || *got[0].Proxied {
+		t.Fatalf("MX after update: %+v", got)
+	}
+	got = e.cf.find("z-own", "TXT", "mb1._domainkey.own.com")
+	if len(got) != 1 || got[0].ID != dk.ID || !strings.HasSuffix(got[0].Content, "p=PUBKEYOWN") || got[0].TTL != 3600 || got[0].Comment != "keep me" {
+		t.Fatalf("DKIM after update: %+v", got)
+	}
+	if got := e.cf.find("z-own", "CNAME", "autoconfig.own.com"); len(got) != 1 || got[0] != cn {
+		t.Fatalf("unchecked row changed: %+v", got)
+	}
+	if got := e.cf.find("z-own", "TXT", "own.com"); len(got) != 1 || got[0] != spf {
+		t.Fatalf("forged update_ changed the SPF conflict: %+v", got)
+	}
+	if len(e.cf.updates) != 2 {
+		t.Fatalf("%d updates, want 2", len(e.cf.updates))
+	}
+	if !strings.Contains(res, tr("dns.result.skipped")) {
+		t.Fatalf("unchecked row not reported as skipped:\n%s", res)
+	}
+}
+
+func TestMXOursNextToForeignIsInformational(t *testing.T) {
+	e := newDNSEnv(t)
+	p := uint16(5)
+	foreign := cloudflare.NewRecord("MX", "own.com", "mx.google.com")
+	foreign.Priority = &p
+	e.cf.seed("z-own", foreign)
+	s := e.loginAs("admin")
+	id := e.addToken(s, "t", superToken)
+	page := e.preview(s, e.ownDNS("/preview"), id)
+	if !strings.Contains(page, tr("dns.reason.other_mx_add")) || !strings.Contains(page, tr("dns.choice.add")) {
+		t.Fatalf("add case text:\n%s", page)
+	}
+	hash := planHash(t, page)
+	expectStatus(t, e.apply(s, e.ownDNS("/apply"), id, hash, map[int]string{rowMX: "add"}), 200, "add")
+
+	page = e.preview(s, e.ownDNS("/preview"), id)
+	if strings.Contains(page, `name="choice_`) || strings.Contains(page, `type="submit">`+tr("dns.apply_button")) {
+		t.Fatalf("informational MX conflict still asks for a choice/apply:\n%s", page)
+	}
+	if !strings.Contains(page, tr("dns.reason.other_mx_ours")) || strings.Contains(page, tr("dns.reason.other_mx_add")) {
+		t.Fatalf("ours-present text:\n%s", page)
+	}
+}
+
+func TestTokenVerifyOtherErrorsUnreachable(t *testing.T) {
+	e := newDNSEnv(t)
+	s := e.loginAs("admin")
+	for _, err := range []error{&cloudflare.APIError{Status: 500, Code: 1000}, context.DeadlineExceeded} {
+		e.cf.verifyErr = err
+		res := e.post(s, "/cloudflare/tokens", url.Values{"label": {"x"}, "token": {superToken}})
+		page := expectStatus(t, res, http.StatusBadGateway, fmt.Sprint(err))
+		if !strings.Contains(page, tr("error.cf_unreachable")) || strings.Contains(page, tr("error.cf_token_invalid")) {
+			t.Fatalf("%v: page:\n%s", err, page)
+		}
+	}
+}
+
+func TestAliasListForbiddenWarns(t *testing.T) {
+	e := newDNSEnv(t)
+	e.cf.zones["alias.org"] = "z-alias"
+	e.cf.listErr = map[string]error{"z-alias": cloudflare.ErrUnauthorized}
+	if err := e.st.CreateDomainAlias("alias.org", e.own.ID); err != nil {
+		t.Fatal(err)
+	}
+	s := e.loginAs("admin")
+	id := e.addToken(s, "t", superToken)
+	page := e.preview(s, e.ownDNS("/preview"), id)
+	if !strings.Contains(page, tr("dns.warn.zone_forbidden", "alias.org")) || strings.Contains(page, "_domainkey.alias.org") {
+		t.Fatalf("alias list error not a warning:\n%s", page)
+	}
+	expectStatus(t, e.apply(s, e.ownDNS("/apply"), id, planHash(t, page), nil), 200, "apply")
+	if len(e.cf.creates) != 9 {
+		t.Fatalf("creates=%d", len(e.cf.creates))
 	}
 }
