@@ -43,6 +43,12 @@ smtpd_sasl_security_options = noanonymous, noplaintext
 smtpd_sasl_tls_security_options = noanonymous
 broken_sasl_auth_clients = no
 
+# Hourly send limit: the panel's policy service (internal/policy, port
+# 10031, never published; it answers only this container's fixed address).
+# master.cf applies it at END-OF-DATA on submission and smtps only. When the
+# panel is down Postfix falls back to DUNNO: mail keeps flowing.
+mailbaa_send_limit = check_policy_service { inet:panel:10031, timeout=5s, default_action=DUNNO }
+
 # Inbound (port 25): no relay; mail is accepted only for local domains.
 smtpd_helo_required = yes
 disable_vrfy_command = yes
@@ -65,7 +71,10 @@ smtpd_tls_loglevel = 1
 smtpd_tls_received_header = yes
 smtpd_tls_session_cache_database = lmdb:${data_directory}/smtpd_scache
 
-# TLS (client, outbound delivery).
+# TLS (client, outbound delivery). A smarthost relay set in the panel
+# (Settings > Relay) overrides relayhost, smtp_sasl_* and
+# smtp_tls_security_level/wrappermode at run time: the agent applies
+# /data/agent/relay/relay.json with postconf (internal/agent/relay.go).
 smtp_tls_security_level = may
 smtp_tls_protocols = >=TLSv1.2
 smtp_tls_loglevel = 1

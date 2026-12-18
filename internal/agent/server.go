@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,6 +82,12 @@ type Config struct {
 	LogPath    string // the daemon's log file (rotated to .1 and .2)
 	MaxLogSize int64  // rotate at this size; 0 = DefaultMaxLogSize
 	VmailRoot  string // dovecot: mail root, default /var/vmail
+	// RelayFile is the panel's relay.json (postfix role); default
+	// relay/relay.json next to TokenFile.
+	RelayFile string
+	// PostfixDir is Postfix's config directory (postfix role); default
+	// /etc/postfix.
+	PostfixDir string
 	Now        func() time.Time
 	Logf       func(format string, args ...any)
 }
@@ -127,6 +134,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.VmailRoot == "" {
 		cfg.VmailRoot = "/var/vmail"
+	}
+	if cfg.RelayFile == "" {
+		cfg.RelayFile = filepath.Join(filepath.Dir(cfg.TokenFile), "relay", "relay.json")
+	}
+	if cfg.PostfixDir == "" {
+		cfg.PostfixDir = "/etc/postfix"
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -206,6 +219,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /queue/flush", s.handleFlush)
 		mux.HandleFunc("POST /queue/{id}/delete", s.handleQueueAction("-d", "delete"))
 		mux.HandleFunc("POST /queue/{id}/requeue", s.handleQueueAction("-r", "requeue"))
+		mux.HandleFunc("POST /relay/apply", s.handleRelayApply)
 	case "dovecot":
 		mux.HandleFunc("GET /quota", s.handleQuota)
 		mux.HandleFunc("POST /maildir/delete", s.handleMaildirDelete)

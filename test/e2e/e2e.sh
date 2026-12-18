@@ -30,7 +30,7 @@ YENI_PW='Yeni-e2e-Pass1'
 GTUBE='XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X'
 
 STEP="setup"
-LOG_SERVICES="panel postfix dovecot rspamd cfmock"
+LOG_SERVICES="panel postfix dovecot rspamd cfmock smtpsink"
 
 cleanup() {
 	local rc=$?
@@ -640,6 +640,87 @@ code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -b /tmp/cj https
 panel_page /account
 if grep -q "$API_KEY" <<<"$PAGE"; then fail "API key shown again on /account"; fi
 pass "key ${API_KEY:0:7}…: 200 JSON with ornek.test; no key 401; cookie only 401; not shown again"
+
+# ---------------------------------------------------------------------------
+step "18b. smarthost relay: settings page, Postfix config, mail leaves through the sink with AUTH"
+RELAY_PW='Relay-e2e-Pass1'
+panel_page /settings/relay
+[ "$PAGE_STATUS" = 200 ] || fail "GET /settings/relay: HTTP $PAGE_STATUS" "$PAGE"
+res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 enabled=1 host=smtpsink port=587 \
+	username=relayuser "password=$RELAY_PW" spf_include=relay.test)"
+[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "POST /settings/relay" "$res"
+rh="$("${DC[@]}" exec -T postfix postconf -h relayhost smtp_tls_security_level smtp_sasl_auth_enable 2>&1)" || fail "postconf" "$rh"
+[ "$rh" = $'[smtpsink]:587\nencrypt\nyes' ] || fail "postfix relay settings" "$rh"
+perm="$("${DC[@]}" exec -T postfix stat -c '%a %U:%G' /etc/postfix/relay /etc/postfix/relay/sasl_passwd /etc/postfix/relay/sasl_passwd.lmdb 2>&1)" ||
+	fail "stat relay files" "$perm"
+[ "$perm" = $'700 root:root\n600 root:root\n600 root:root' ] || fail "relay files want 700/600/600 root" "$perm"
+perm="$("${DC[@]}" exec -T panel stat -c '%a %u:%g' /data/agent/relay/relay.json 2>&1)" || fail "stat relay.json" "$perm"
+[ "$perm" = "600 5002:5002" ] || fail "relay.json is $perm, want 600 5002:5002"
+panel_page /settings/relay
+if grep -qF "$RELAY_PW" <<<"$PAGE"; then fail "relay password shown on the settings page"; fi
+grep -q 'value="smtpsink"' <<<"$PAGE" || fail "relay host not shown" "$PAGE"
+SUBJR="e2e-relay-$RUN_ID"
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from ali@ornek.test --to dis@uzak.test --header "Subject: $SUBJR" --body "via relay"
+[ "$SW_RC" -eq 0 ] || fail "send to dis@uzak.test" "$SW_OUT"
+deadline=$((SECONDS + 60))
+until t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -e --arg s "$SUBJR" \
+	'any(.[]; .auth_user == "relayuser" and .tls and .from == "ali@ornek.test" and (.rcpt | index("dis@uzak.test")) and (.data | contains($s)))' >/dev/null; do
+	[ "$SECONDS" -ge "$deadline" ] && fail "sink did not receive '$SUBJR' with AUTH" "$(t curl -s http://smtpsink:8025/messages; "${DC[@]}" logs --no-color --tail 20 postfix)"
+	sleep 1
+done
+dpage="$(panel_get "/domains/$ORNEK_ID/dns")"
+grep -q 'v=spf1 mx include:relay.test -all' <<<"$dpage" || fail "DNS wizard SPF lacks include:relay.test" "$dpage"
+logs="$("${DC[@]}" logs --no-color 2>&1)"
+if grep -qF "$RELAY_PW" <<<"$logs"; then fail "the relay password appears in the container logs"; fi
+# Off again: relayhost cleared, password files removed.
+res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 host=smtpsink port=587 username=relayuser password= spf_include=relay.test)"
+[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "disable relay" "$res"
+rh="$("${DC[@]}" exec -T postfix postconf -h relayhost smtp_tls_security_level 2>&1)" || fail "postconf" "$rh"
+[ "$rh" = $'\nmay' ] || fail "relay not cleared" "$rh"
+"${DC[@]}" exec -T postfix test ! -e /etc/postfix/relay/sasl_passwd || fail "sasl_passwd left after disabling"
+dpage="$(panel_get "/domains/$ORNEK_ID/dns")"
+if grep -q 'include:relay.test' <<<"$dpage"; then fail "SPF include kept with the relay off"; fi
+pass "relayhost [smtpsink]:587 encrypt+SASL; files 700/600 root, relay.json 600 panel; sink got '$SUBJR' as relayuser over TLS; SPF include in wizard; off clears it"
+
+# ---------------------------------------------------------------------------
+step "18c. hourly send limit: 3rd message 451 4.7.1; panel down -> DUNNO; counters survive a restart"
+# Only Postfix's address may ask the policy service.
+out="$(t bash -c 'exec 3<>/dev/tcp/panel/10031; printf "request=smtpd_access_policy\nprotocol_state=END-OF-MESSAGE\nsasl_username=ali@ornek.test\n\n" >&3; timeout 5 cat <&3' 2>&1 || true)"
+if grep -q 'action=' <<<"$out"; then fail "policy service answered the tester" "$out"; fi
+res="$(panel_post "/domains/$ORNEK_ID" "csrf=$SESSION_CSRF" send_limit_per_hour=2)"
+case "$res" in "303 "*) ;; *) fail "set send_limit_per_hour=2" "$res" ;; esac
+send_ali() { # subject
+	sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+		--from ali@ornek.test --to veli@ornek.test --header "Subject: $1" --body "limit test"
+}
+for i in 1 2; do
+	send_ali "e2e-limit-$i-$RUN_ID"
+	[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" || fail "send $i under the limit" "$SW_OUT"
+done
+send_ali "e2e-limit-3-$RUN_ID"
+reply="$(reply_after '[.]$')"
+[ "$SW_RC" -ne 0 ] && grep -qE '^451 4\.7\.1 ' <<<"$reply" && grep -qF 'Saatlik gönderim limiti aşıldı' <<<"$reply" || fail "3rd send: want 451 4.7.1, got '$reply'" "$SW_OUT"
+grep -qF "policy: send limit reached login=ali@ornek.test" <<<"$("${DC[@]}" logs --no-color panel 2>&1)" ||
+	fail "panel log has no send limit line"
+# Panel down: Postfix's default_action lets the mail through.
+"${DC[@]}" stop panel >/dev/null 2>&1 || fail "docker compose stop panel"
+t0=$SECONDS
+send_ali "e2e-limit-down-$RUN_ID"
+took=$((SECONDS - t0))
+[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" || fail "send with the panel down" "$SW_OUT"
+"${DC[@]}" start panel >/dev/null 2>&1 || fail "docker compose start panel"
+wait_port panel 443 60
+wait_port panel 10031 60
+# The counters came back from the panel DB: still over the limit.
+send_ali "e2e-limit-4-$RUN_ID"
+reply="$(reply_after '[.]$')"
+[ "$SW_RC" -ne 0 ] && grep -qE '^451 4\.7\.1 ' <<<"$reply" || fail "after the panel restart: want 451 4.7.1, got '$reply'" "$SW_OUT"
+res="$(panel_post "/domains/$ORNEK_ID" "csrf=$SESSION_CSRF" send_limit_per_hour=0)"
+case "$res" in "303 "*) ;; *) fail "set send_limit_per_hour=0" "$res" ;; esac
+send_ali "e2e-limit-5-$RUN_ID"
+[ "$SW_RC" -eq 0 ] || fail "send after removing the limit" "$SW_OUT"
+pass "2 sent, 3rd '$reply'; panel down -> 250 in ${took}s; after restart still 451; limit 0 -> sent; tester refused on :10031"
 
 # ---------------------------------------------------------------------------
 step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"

@@ -424,3 +424,27 @@ func TestCloudflareRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckSPFRelayInclude(t *testing.T) {
+	p := params()
+	p.SPFInclude = "AmazonSES.com"
+	f := goodDomain()
+	// The wizard's record with the relay include: ok.
+	f.txt["own.com"] = []string{"v=spf1 mx include:amazonses.com -all"}
+	expect(t, CheckDomain(context.Background(), f, p), "check.spf", StatusOK, "check.spf.ok_relay")
+	// Mail leaves through the relay: our own server need not be covered.
+	f.txt["own.com"] = []string{"v=spf1 +include:amazonses.com -all"}
+	expect(t, CheckDomain(context.Background(), f, p), "check.spf", StatusOK, "check.spf.ok_relay")
+	// Include after "-all" does not count; missing include fails.
+	for _, rec := range []string{"v=spf1 mx -all", "v=spf1 mx -all include:amazonses.com", "v=spf1 mx include:other.com -all"} {
+		f.txt["own.com"] = []string{rec}
+		r := CheckDomain(context.Background(), f, p)
+		expect(t, r, "check.spf", StatusFail, "check.spf.include_missing")
+		if it := item(t, r, "check.spf"); it.Arg != "amazonses.com" {
+			t.Fatalf("%q: arg %q", rec, it.Arg)
+		}
+	}
+	// +all stays a warning even with the include.
+	f.txt["own.com"] = []string{"v=spf1 include:amazonses.com +all"}
+	expect(t, CheckDomain(context.Background(), f, p), "check.spf", StatusWarn, "check.spf.plus_all")
+}

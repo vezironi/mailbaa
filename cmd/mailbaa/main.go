@@ -26,6 +26,7 @@ import (
 	"mailbaa/internal/dkim"
 	"mailbaa/internal/dnscheck"
 	"mailbaa/internal/guard"
+	"mailbaa/internal/policy"
 	"mailbaa/internal/secret"
 	"mailbaa/internal/store"
 	"mailbaa/internal/tlscert"
@@ -198,6 +199,9 @@ type serveConfig struct {
 	SetInternal func(http.Handler)
 	// SetGuard, when set, receives the guard (runServe runs its flusher).
 	SetGuard func(*guard.Guard)
+	// SetPolicy, when set, receives the send limiter and the Postfix
+	// address allowed to ask it (runServe serves it on -policy).
+	SetPolicy func(*policy.Limiter, netip.Addr)
 }
 
 // ipPrefix is MAILBAA_IP_PREFIX (first three octets of the compose
@@ -281,7 +285,10 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		fmt.Fprintf(out, "WARNING: MAILBAA_CF_API_BASE is set; Cloudflare API calls (and the stored API tokens) go to %s instead of api.cloudflare.com. Unset it outside tests.\n", base)
 	}
 	var agents web.Agents
+	var relayFile string
 	if cfg.AgentTokenPath != "" {
+		// Read by the Postfix agent (root); see agent.ApplyRelay.
+		relayFile = filepath.Join(filepath.Dir(cfg.AgentTokenPath), "relay", "relay.json")
 		if tok, err := agent.ReadToken(cfg.AgentTokenPath); err != nil {
 			fmt.Fprintf(out, "WARNING: agent token unreadable, queue/logs/Maildir removal disabled: %v\n", err)
 		} else {
@@ -299,9 +306,17 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
-		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g})
+		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g, RelayFile: relayFile})
 	if cfg.SetGuard != nil {
 		cfg.SetGuard(g)
+	}
+	if cfg.SetPolicy != nil {
+		logf := func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }
+		lim, err := policy.NewLimiter(policy.Options{Limit: policy.DomainLimit(st.DB), Store: policy.NewSQLStore(st.PanelDB), Logf: logf})
+		if err != nil {
+			fmt.Fprintf(out, "WARNING: %v; send limits start from zero\n", err)
+		}
+		cfg.SetPolicy(lim, netip.MustParseAddr(prefix+".30")) // postfix; validated by ServiceExempt
 	}
 	if cfg.SetInternal != nil && policyTok != "" {
 		dovecot := netip.MustParseAddr(prefix + ".10") // validated by ServiceExempt
@@ -398,6 +413,7 @@ func runServe(args []string, stdout io.Writer) int {
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
 	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel)")
 	internalAddr := fs.String("internal", ":8081", "internal listen address (Dovecot auth policy; never publish it); empty = off")
+	policyAddr := fs.String("policy", ":10031", "Postfix policy (send limit) listen address; answers only Postfix's fixed address; never publish it; empty = off")
 	fs.StringVar(&cfg.Hostname, "hostname", "", "mail server hostname (required)")
 	fs.BoolVar(&cfg.ACME, "acme", true, "obtain and renew a Let's Encrypt certificate via HTTP-01")
 	fs.StringVar(&cfg.ACMEEmail, "acme-email", "", "ACME account contact email (optional)")
@@ -412,6 +428,9 @@ func runServe(args []string, stdout io.Writer) int {
 	cfg.SetInternal = func(h http.Handler) { internalH = h }
 	var g *guard.Guard
 	cfg.SetGuard = func(x *guard.Guard) { g = x }
+	var lim *policy.Limiter
+	var postfixAddr netip.Addr
+	cfg.SetPolicy = func(l *policy.Limiter, a netip.Addr) { lim, postfixAddr = l, a }
 	h, st, closeDB, err := prepare(cfg, stdout)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
@@ -473,14 +492,40 @@ func runServe(args []string, stdout io.Writer) int {
 		fmt.Fprintln(stdout, "WARNING: internal listener off; Dovecot auth policy (brute-force protection for mail logins) unavailable")
 	}
 
+	var policySrv *policy.Server
+	var policyLn net.Listener
+	if *policyAddr != "" && lim != nil {
+		if policyLn, err = net.Listen("tcp", *policyAddr); err != nil {
+			httpLn.Close()
+			httpsLn.Close()
+			if internalLn != nil {
+				internalLn.Close()
+			}
+			fmt.Fprintln(stdout, "error:", err)
+			return 1
+		}
+		policySrv = &policy.Server{Limiter: lim, Allowed: func(a netip.Addr) bool { return a == postfixAddr }, Logf: logf}
+	} else {
+		fmt.Fprintln(stdout, "WARNING: policy listener off; hourly send limits are not enforced")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, len(servers))
+	errc := make(chan error, len(servers)+1)
 	go func() { errc <- httpSrv.Serve(httpLn) }()
 	go func() { errc <- httpsSrv.ServeTLS(httpsLn, "", "") }()
 	if internalSrv != nil {
 		go func() { errc <- internalSrv.Serve(internalLn) }()
 		fmt.Fprintf(stdout, "internal listener on %s (auth policy)\n", *internalAddr)
+	}
+	limDone := make(chan struct{})
+	if policySrv != nil {
+		go func() { errc <- policySrv.Serve(policyLn) }()
+		fmt.Fprintf(stdout, "policy listener on %s (send limit; only %s)\n", *policyAddr, postfixAddr)
+		// Counters reach the panel DB once a minute and at shutdown.
+		go func() { lim.Run(ctx.Done()); close(limDone) }()
+	} else {
+		close(limDone)
 	}
 	fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
 	if mgr != nil {
@@ -524,7 +569,11 @@ func runServe(args []string, stdout io.Writer) int {
 			code = 1
 		}
 	}
+	if policySrv != nil {
+		policySrv.Close()
+	}
 	<-guardDone // final flush of the failure counts
+	<-limDone   // final flush of the send counters
 	return code
 }
 

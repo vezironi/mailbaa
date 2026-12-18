@@ -66,6 +66,9 @@ type Config struct {
 	// addresses. The stored allowlist (setting guard_allowlist) is loaded
 	// into it by New.
 	Guard *guard.Guard
+	// RelayFile is where the relay settings are written for the Postfix
+	// agent (/data/agent/relay/relay.json); empty = not written.
+	RelayFile string
 	// Sleep delays answers to exempt clients over the failure threshold;
 	// defaults to time.Sleep (tests record instead).
 	Sleep func(time.Duration)
@@ -222,6 +225,9 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /settings/dns/preview", s.handleServerDNSPreview)
 	s.app.HandleFunc("POST /settings/dns/apply", s.handleServerDNSApply)
 	s.app.HandleFunc("POST /settings/dns/check", s.handleServerDNSCheck)
+	// Smarthost relay (handlers_relay.go).
+	s.app.HandleFunc("GET /settings/relay", s.handleRelay)
+	s.app.HandleFunc("POST /settings/relay", s.handleRelaySave)
 
 	// Mail queue, logs and resources, super admins only (handlers_ops.go).
 	s.app.HandleFunc("GET /queue", s.handleQueue)

@@ -226,6 +226,28 @@ docker compose exec panel mailbaa guard unblock ali@example.com  # ağ geçidi h
 docker compose exec panel mailbaa guard unblock all
 ```
 
+## Saatlik gönderim limiti
+
+Domain ayarlarındaki **saatlik gönderim limiti** (0 = sınırsız), o domainin her
+posta hesabının son bir saatte gönderebileceği alıcı sayısıdır. Postfix, 587 ve
+465 portlarından gelen her postanın sonunda panelin politika sunucusuna sorar
+(iç port 10031, dışarı açılmaz; yalnızca Postfix'in sabit adresine cevap verir).
+Limit aşılınca posta `451 4.7.1 Saatlik gönderim limiti aşıldı` ile geri
+çevrilir; istemci daha sonra yeniden dener. Sayaçlar paneli yeniden başlatınca
+kaybolmaz. Panel kapalıyken Postfix postayı limitsiz geçirir (posta durmaz).
+
+## Relay (dış SMTP sunucusu)
+
+**Ayarlar → Relay ayarları** (yalnız süper yönetici) ile giden postaları
+Amazon SES, Mailgun gibi bir SMTP sunucusu üzerinden gönderebilirsiniz: sunucu
+adı, port (25, 465 ya da 587), kullanıcı adı ve şifre. Bağlantı her zaman
+şifrelidir (465 doğrudan TLS, 25/587 STARTTLS). Şifre panel veritabanında
+şifreli saklanır ve sayfada bir daha gösterilmez; düzenlerken boş bırakırsanız
+eskisi korunur. Kaydedince Postfix hemen yeniden yapılandırılır. **SPF include**
+alanına sağlayıcının SPF alan adını (ör. `amazonses.com`) yazarsanız, relay
+açıkken DNS sihirbazı SPF kaydına `include:` olarak ekler ve DNS kontrolü bunu
+arar.
+
 ## Ortam değişkenleri
 
 `.env` dosyasına ya da komut satırına yazılır.

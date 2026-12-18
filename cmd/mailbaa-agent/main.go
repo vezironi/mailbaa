@@ -2,6 +2,7 @@
 // serves the agent API (internal/agent) to the panel on the compose network.
 //
 //	mailbaa-agent -role postfix|dovecot -listen :8700 -token-file /data/agent/token
+//	mailbaa-agent -role postfix -apply-relay   (apply relay.json once, no reload; entrypoint)
 package main
 
 import (
@@ -31,6 +32,7 @@ func run(args []string) int {
 	tokenFile := fs.String("token-file", "/data/agent/token", "shared bearer token written by the panel")
 	logFile := fs.String("log-file", "", "daemon log file (default per role)")
 	vmail := fs.String("vmail", "/var/vmail", "mail root (dovecot role)")
+	applyRelay := fs.Bool("apply-relay", false, "postfix role: apply the panel's relay.json to the Postfix config (no reload) and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -40,6 +42,17 @@ func run(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mailbaa-agent:", err)
 		return 2
+	}
+	if *applyRelay {
+		if *role != "postfix" {
+			fmt.Fprintln(os.Stderr, "mailbaa-agent: -apply-relay needs -role postfix")
+			return 2
+		}
+		if err := srv.ApplyRelay(context.Background(), false); err != nil {
+			fmt.Fprintln(os.Stderr, "mailbaa-agent: relay:", err)
+			return 1
+		}
+		return 0
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

@@ -21,6 +21,11 @@
 </section>
 
 <section>
+  <h2>{{t .Lang "relay.title"}}</h2>
+  <p class="muted">{{t .Lang "relay.settings_hint"}} <a href="/settings/relay">{{t .Lang "relay.settings_link"}}</a></p>
+</section>
+
+<section>
   <h2>{{t .Lang "settings.security"}}</h2>
   <form method="post" action="/settings/2fa" class="grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

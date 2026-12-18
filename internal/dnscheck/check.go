@@ -112,6 +112,10 @@ type Params struct {
 	DKIMSelector  string // empty: the domain has no DKIM key
 	DKIMPublicB64 string
 	PublicIPs     []string
+	// SPFInclude is the relay's SPF include domain while a smarthost relay
+	// is on: outbound mail leaves through the relay, so the SPF record
+	// must carry include:<SPFInclude> (before "all").
+	SPFInclude string
 }
 
 const lookupError = "check.lookup_error"
@@ -233,8 +237,31 @@ func checkSPF(ctx context.Context, r Resolver, p Params) Item {
 		it.Status, it.Detail = StatusFail, "check.spf.multiple"
 	default:
 		it.Status, it.Detail = spfVerdict(ctx, r, spf[0], p)
+		if inc := norm(p.SPFInclude); inc != "" {
+			switch {
+			case !spfIncludes(spf[0], inc):
+				it.Status, it.Detail, it.Arg = StatusFail, "check.spf.include_missing", inc
+			case it.Detail != "check.spf.plus_all":
+				it.Status, it.Detail = StatusOK, "check.spf.ok_relay"
+			}
+		}
 	}
 	return it
+}
+
+// spfIncludes reports whether spf has a pass "include:<inc>" term before
+// any "all".
+func spfIncludes(spf, inc string) bool {
+	for _, term := range strings.Fields(spf)[1:] {
+		t := strings.ToLower(term)
+		if strings.TrimLeft(t, "+-~?") == "all" {
+			return false
+		}
+		if arg, ok := strings.CutPrefix(strings.TrimPrefix(t, "+"), "include:"); ok && norm(arg) == inc {
+			return true
+		}
+	}
+	return false
 }
 
 // spfVerdict evaluates the pass terms of spf before any "all" against this

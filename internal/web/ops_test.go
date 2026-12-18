@@ -62,6 +62,8 @@ func (f *fakeAgent) DeleteDomainDir(_ context.Context, domain string) (string, e
 	return "", f.rec("domaindir:" + domain)
 }
 
+func (f *fakeAgent) ApplyRelay(context.Context) error { return f.rec("relay") }
+
 func withAgents(pf, dv *fakeAgent) func(*Config) {
 	return func(c *Config) { c.Agents = Agents{Postfix: pf, Dovecot: dv} }
 }

@@ -26,6 +26,7 @@ type AgentAPI interface {
 	Quota(ctx context.Context) ([]agent.Quota, error)
 	DeleteMaildir(ctx context.Context, domain, local string) (string, error)
 	DeleteDomainDir(ctx context.Context, domain string) (string, error)
+	ApplyRelay(ctx context.Context) error
 }
 
 // Agents are the two agents; a nil one means "not available".

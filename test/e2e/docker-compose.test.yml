@@ -29,9 +29,21 @@ services:
     image: mailbaa/e2e-cfmock:dev
     init: true
     networks: [mailbaa]
+  # Stand-in smarthost for the relay step: STARTTLS + AUTH PLAIN on 587,
+  # received messages as JSON on :8025 (test/e2e/smtpsink).
+  smtpsink:
+    build: ./test/e2e/smtpsink
+    image: mailbaa/e2e-smtpsink:dev
+    init: true
+    environment:
+      SINK_USER: relayuser
+      SINK_PASS: Relay-e2e-Pass1
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    networks: [mailbaa]
   tester:
     build: ./test/e2e
     image: mailbaa/e2e-tester:dev
     init: true
     networks: [mailbaa]
-    depends_on: [panel, postfix, dovecot, cfmock]
+    depends_on: [panel, postfix, dovecot, cfmock, smtpsink]

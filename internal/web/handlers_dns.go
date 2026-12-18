@@ -552,9 +552,13 @@ func (s *Server) domainTarget(d store.Domain) (t dnsTarget, errKey string, noDKI
 	if err != nil {
 		return t, "", false, err
 	}
-	// SPFInclude stays empty until a relay can be configured.
+	// While the smarthost relay is on, SPF also names the relay's include.
+	inc, err := s.relaySPFInclude()
+	if err != nil {
+		return t, "", false, err
+	}
 	wants := func(name string) []dnsplan.Want {
-		all := dnsplan.DomainRecords(dnsplan.DomainParams{Domain: name, Hostname: host, DKIMSelector: sel, DKIMPublicB64: pub})
+		all := dnsplan.DomainRecords(dnsplan.DomainParams{Domain: name, Hostname: host, DKIMSelector: sel, DKIMPublicB64: pub, SPFInclude: inc})
 		var out []dnsplan.Want
 		for _, w := range all {
 			if w.Purpose != "dns.purpose.dkim" || !noDKIM {
@@ -563,7 +567,7 @@ func (s *Server) domainTarget(d store.Domain) (t dnsTarget, errKey string, noDKI
 			// A pending key's record goes next to the active one (which
 			// stays: it signs until the pending key is activated).
 			if w.Purpose == "dns.purpose.dkim" && pending {
-				pw := dnsplan.DomainRecords(dnsplan.DomainParams{Domain: name, Hostname: host, DKIMSelector: pendSel, DKIMPublicB64: pendPub})
+				pw := dnsplan.DomainRecords(dnsplan.DomainParams{Domain: name, Hostname: host, DKIMSelector: pendSel, DKIMPublicB64: pendPub, SPFInclude: inc})
 				for _, p := range pw {
 					if p.Purpose == "dns.purpose.dkim" {
 						p.Purpose = "dns.purpose.dkim_pending"

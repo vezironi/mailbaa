@@ -85,6 +85,9 @@ func (s *Server) runDomainCheck(ctx context.Context, d store.Domain) (rep dnsche
 	if p.PublicIPs, err = s.publicIPList(); err != nil {
 		return rep, "", err
 	}
+	if p.SPFInclude, err = s.relaySPFInclude(); err != nil {
+		return rep, "", err
+	}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	rep = dnscheck.CheckDomain(ctx, s.cfg.Resolver, p)

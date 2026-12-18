@@ -12,6 +12,15 @@ until [ -s /data/certs/fullchain.pem ] && [ -s /data/certs/privkey.pem ]; do
 	sleep 2
 done
 
+# Smarthost relay set in the panel: the panel writes relay.json (0600, panel
+# user) to the agent volume; this root step turns it into Postfix settings
+# and a root-only password map (/etc/postfix/relay). Later changes arrive
+# through the agent (POST /relay/apply).
+if [ -e /data/agent/relay/relay.json ]; then
+	/usr/local/bin/mailbaa-agent -role postfix -apply-relay -token-file /data/agent/token ||
+		echo "postfix: relay settings from the panel could not be applied" >&2
+fi
+
 # No "postfix set-permissions": it aborts on the man pages debian-slim omits.
 # The queue volume is populated from the image with correct ownership and
 # "postfix check" below reports any drift.

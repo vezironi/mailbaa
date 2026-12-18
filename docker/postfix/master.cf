@@ -6,6 +6,8 @@
 smtp      inet  n       -       n       -       -       smtpd
 # Submission (STARTTLS required) and SMTPS (implicit TLS): the only way to
 # relay. SASL login is required and the sender must belong to the login.
+# The panel's hourly send limit is asked at END-OF-DATA ($mailbaa_send_limit
+# in main.cf); its DEFER_IF_PERMIT answer is sent as 451 4.7.1.
 submission inet n       -       n       -       -       smtpd
   -o syslog_name=postfix/submission
   -o smtpd_tls_security_level=encrypt
@@ -15,6 +17,8 @@ submission inet n       -       n       -       -       smtpd
   -o smtpd_sender_restrictions=reject_non_fqdn_sender,reject_sender_login_mismatch
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
   -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,permit_sasl_authenticated,reject
+  -o smtpd_end_of_data_restrictions=$mailbaa_send_limit
+  -o access_map_defer_code=451
   -o milter_macro_daemon_name=ORIGINATING
 smtps     inet  n       -       n       -       -       smtpd
   -o syslog_name=postfix/smtps
@@ -25,6 +29,8 @@ smtps     inet  n       -       n       -       -       smtpd
   -o smtpd_sender_restrictions=reject_non_fqdn_sender,reject_sender_login_mismatch
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
   -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,permit_sasl_authenticated,reject
+  -o smtpd_end_of_data_restrictions=$mailbaa_send_limit
+  -o access_map_defer_code=451
   -o milter_macro_daemon_name=ORIGINATING
 pickup    unix  n       -       n       60      1       pickup
 cleanup   unix  n       -       n       -       0       cleanup

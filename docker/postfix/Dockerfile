@@ -14,6 +14,8 @@ FROM debian:trixie-slim
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       postfix postfix-sqlite postfix-lmdb inotify-tools ca-certificates \
+      # SASL PLAIN/LOGIN for authenticating to a smarthost relay.
+      libsasl2-modules \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 5001 mailbaa \
  # Postfix daemons drop supplementary groups (setgroups(1, &gid)), so the
