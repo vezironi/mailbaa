@@ -1,64 +1,83 @@
 {{define "title"}}{{t .Lang "account.title"}}{{end}}
 {{define "content"}}
 {{$p := .Data}}
-<p><a href="/">{{t .Lang "common.back_domains"}}</a></p>
-<h1>{{t .Lang "account.title"}}</h1>
-{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
-{{if $p.Saved}}<p role="status">{{t .Lang "settings.saved"}}</p>{{end}}
+<div class="page-header">
+  <div>
+    <h1>{{t .Lang "account.title"}}</h1>
+  </div>
+</div>
+{{with $p.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{if $p.Saved}}<p class="alert alert-ok" role="status">{{t .Lang "settings.saved"}}</p>{{end}}
 
-<section>
-  <h2>{{t .Lang "account.password_title"}}</h2>
-  <form method="post" action="/account/password" class="grid">
+<div class="card-grid">
+<section class="card" aria-labelledby="pw-h">
+  <div class="card-header"><h2 id="pw-h">{{t .Lang "account.password_title"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/account/password">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="old_password">{{t .Lang "account.old_password"}}</label>
-    <input id="old_password" name="old_password" type="password" autocomplete="current-password" required>
-    <label for="new_password">{{t .Lang "account.new_password"}}</label>
-    <input id="new_password" name="password" type="password" autocomplete="new-password" minlength="8" required>
-    <button type="submit">{{t .Lang "account.change_password"}}</button>
+    <div class="field">
+      <label for="old_password">{{t .Lang "account.old_password"}}</label>
+      <input id="old_password" name="old_password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="field">
+      <label for="new_password">{{t .Lang "account.new_password"}}</label>
+      <input id="new_password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "account.change_password"}}</button></div>
   </form>
+  </div>
 </section>
 
-<section>
-  <h2>{{t .Lang "twofa.title"}}</h2>
-  <p>{{if $p.TOTPEnabled}}<span class="badge badge-ok">{{t .Lang "twofa.on"}}</span>{{else}}<span class="badge badge-warn">{{t .Lang "twofa.off"}}</span>{{end}}
-  <a href="/account/2fa">{{t .Lang "twofa.manage"}}</a></p>
+<section class="card" aria-labelledby="twofa-h">
+  <div class="card-header"><h2 id="twofa-h">{{t .Lang "twofa.title"}}</h2></div>
+  <div class="card-body">
+    <p>{{if $p.TOTPEnabled}}<span class="badge badge-ok">{{t .Lang "twofa.on"}}</span>{{else}}<span class="badge badge-warn">{{t .Lang "twofa.off"}}</span>{{end}}</p>
+    <a class="btn btn-secondary" href="/account/2fa">{{t .Lang "twofa.manage"}}</a>
+  </div>
 </section>
+</div>
 
-<section>
-  <h2>{{t .Lang "apikeys.title"}}</h2>
-  <p class="muted">{{t .Lang "apikeys.intro"}}</p>
+<section class="card" id="apikeys" aria-labelledby="apikeys-h">
+  <div class="card-header"><div><h2 id="apikeys-h">{{t .Lang "apikeys.title"}}{{with $p.Keys}}<span class="count">{{len .}}</span>{{end}}</h2><p>{{t .Lang "apikeys.intro"}}</p></div></div>
   {{with $p.NewKey}}
-  <div role="status" class="notice">
+  <div role="status" class="alert alert-info">
     <p>{{t $.Lang "apikeys.shown_once"}}</p>
-    <p><code id="new-api-key">{{.}}</code></p>
+    <code class="notice-key" id="new-api-key">{{.}}</code>
   </div>
   {{end}}
   {{if $p.Keys}}
-  <div class="table-wrap"><table>
-    <thead><tr><th scope="col">{{t .Lang "apikeys.col_label"}}</th><th scope="col">{{t .Lang "apikeys.col_prefix"}}</th><th scope="col">{{t .Lang "apikeys.col_created"}}</th><th scope="col">{{t .Lang "apikeys.col_last_used"}}</th><th scope="col"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
+  <div class="table-wrap"><table class="data cards-sm">
+    <thead><tr><th scope="col">{{t .Lang "apikeys.col_label"}}</th><th scope="col">{{t .Lang "apikeys.col_prefix"}}</th><th scope="col">{{t .Lang "apikeys.col_created"}}</th><th scope="col">{{t .Lang "apikeys.col_last_used"}}</th><th scope="col" class="actions"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
     <tbody>
     {{range $p.Keys}}
     <tr>
-      <td>{{.Label}}</td>
-      <td><code>{{.Prefix}}…</code></td>
-      <td>{{.CreatedAt}}</td>
-      <td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}<span class="muted">{{t $.Lang "apikeys.never"}}</span>{{end}}</td>
-      <td>
+      <td class="wrap-cell">{{.Label}}</td>
+      <td data-label="{{t $.Lang "apikeys.col_prefix"}}"><code>{{.Prefix}}…</code></td>
+      <td class="nowrap" data-label="{{t $.Lang "apikeys.col_created"}}">{{.CreatedAt}}</td>
+      <td class="nowrap" data-label="{{t $.Lang "apikeys.col_last_used"}}">{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}<span class="muted">{{t $.Lang "apikeys.never"}}</span>{{end}}</td>
+      <td class="actions">
         <form method="post" action="/account/apikeys/{{.ID}}/delete" class="inline">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
+          <button type="submit" class="danger">{{t $.Lang "common.delete"}}<span class="sr-only"> {{.Label}}</span></button>
         </form>
       </td>
     </tr>
     {{end}}
     </tbody>
   </table></div>
-  {{else}}<p class="muted">{{t .Lang "apikeys.empty"}}</p>{{end}}
-  <form method="post" action="/account/apikeys" class="grid">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="key_label">{{t .Lang "apikeys.label"}}</label>
-    <input id="key_label" name="label" maxlength="64" required>
-    <button type="submit">{{t .Lang "apikeys.create"}}</button>
-  </form>
+  {{else}}<div class="empty"><p>{{t .Lang "apikeys.empty"}}</p></div>{{end}}
+  <details class="add-form" id="new-apikey"{{if eq (print $p.Error) "apikeys.error.label"}} open{{end}}>
+    <summary>{{template "icon" "plus"}}<span>{{t .Lang "apikeys.new"}}</span></summary>
+    <div class="card-body">
+      <form method="post" action="/account/apikeys" class="inline-form">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="field">
+          <label for="key_label">{{t .Lang "apikeys.label"}}</label>
+          <input id="key_label" name="label" maxlength="64" required>
+        </div>
+        <div class="form-actions"><button type="submit">{{t .Lang "apikeys.create"}}</button></div>
+      </form>
+    </div>
+  </details>
 </section>
 {{end}}

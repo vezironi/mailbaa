@@ -1,38 +1,49 @@
 {{define "title"}}{{t .Lang "queue.title"}}{{end}}
 {{define "content"}}
-<h1>{{t .Lang "queue.title"}}</h1>
-{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
-{{with .Data.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
-<p class="muted">{{t .Lang "queue.intro"}}</p>
-<form method="post" action="/queue/flush">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button type="submit">{{t .Lang "queue.flush"}}</button>
-</form>
-{{if .Data.Rows}}
-<div class="table-wrap"><table>
-  <thead><tr><th>{{t .Lang "queue.id"}}</th><th>{{t .Lang "queue.sender"}}</th><th>{{t .Lang "queue.recipients"}}</th><th>{{t .Lang "queue.size"}}</th><th>{{t .Lang "queue.arrival"}}</th><th>{{t .Lang "queue.reason"}}</th><th></th></tr></thead>
-  <tbody>
-  {{range .Data.Rows}}
-  <tr>
-    <td><code>{{.ID}}</code></td>
-    <td>{{.Sender}}</td>
-    <td>{{.Recipients}}</td>
-    <td>{{.Size}}</td>
-    <td>{{.Arrival.Format "2006-01-02 15:04"}}</td>
-    <td>{{.Reason}}</td>
-    <td>
-      <form method="post" action="/queue/{{.ID}}/requeue" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button type="submit">{{t $.Lang "queue.requeue"}}</button>
-      </form>
-      <form method="post" action="/queue/{{.ID}}/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
-      </form>
-    </td>
-  </tr>
-  {{end}}
-  </tbody>
-</table></div>
-{{else if not .Data.Error}}<p class="muted">{{t .Lang "queue.empty"}}</p>{{end}}
+<div class="page-header">
+  <div>
+    <h1>{{t .Lang "queue.title"}}</h1>
+    <p>{{t .Lang "queue.intro"}}</p>
+  </div>
+  <div class="page-actions">
+    <form method="post" action="/queue/flush">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit">{{t .Lang "queue.flush"}}</button>
+    </form>
+  </div>
+</div>
+{{with .Data.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with .Data.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
+{{if or .Data.Rows (not .Data.Error)}}
+<section class="card" aria-labelledby="queue-h">
+  <div class="card-header"><h2 id="queue-h">{{t .Lang "queue.waiting"}}{{with .Data.Rows}}<span class="count">{{len .}}</span>{{end}}</h2></div>
+  {{if .Data.Rows}}
+  <div class="table-wrap"><table class="data cards-sm">
+    <thead><tr><th scope="col">{{t .Lang "queue.id"}}</th><th scope="col">{{t .Lang "queue.sender"}}</th><th scope="col">{{t .Lang "queue.recipients"}}</th><th scope="col" class="num">{{t .Lang "queue.size"}}</th><th scope="col">{{t .Lang "queue.arrival"}}</th><th scope="col">{{t .Lang "queue.reason"}}</th><th scope="col" class="actions"><span class="sr-only">{{t .Lang "queue.requeue"}}, {{t .Lang "common.delete"}}</span></th></tr></thead>
+    <tbody>
+    {{range .Data.Rows}}
+    <tr>
+      <td class="nowrap"><code>{{.ID}}</code></td>
+      <td class="wrap-cell" data-label="{{t $.Lang "queue.sender"}}">{{.Sender}}</td>
+      <td class="wrap-cell" data-label="{{t $.Lang "queue.recipients"}}">{{.Recipients}}</td>
+      <td class="num" data-label="{{t $.Lang "queue.size"}}">{{.Size}}</td>
+      <td class="nowrap" data-label="{{t $.Lang "queue.arrival"}}">{{.Arrival.Format "2006-01-02 15:04"}}</td>
+      <td class="wrap-cell" data-label="{{t $.Lang "queue.reason"}}">{{.Reason}}</td>
+      <td class="actions">
+        <form method="post" action="/queue/{{.ID}}/requeue" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit">{{t $.Lang "queue.requeue"}}</button>
+        </form>
+        <form method="post" action="/queue/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<div class="empty"><p>{{t .Lang "queue.empty"}}</p></div>{{end}}
+</section>
+{{end}}
 {{end}}

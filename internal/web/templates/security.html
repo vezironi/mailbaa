@@ -1,41 +1,54 @@
 {{define "title"}}{{t .Lang "security.title"}}{{end}}
 {{define "content"}}
-<h1>{{t .Lang "security.title"}}</h1>
-{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang . $.Data.ErrorArg}}</p>{{end}}
-<p class="muted">{{t .Lang "security.intro"}}</p>
-{{if .Data.GatewaySeen.IsZero}}{{else}}<p class="warn" role="status">{{t .Lang "security.gateway_warning" (.Data.GatewaySeen.Format "2006-01-02 15:04")}}</p>{{end}}
-<p class="muted">{{if .Data.LastPolicy.IsZero}}{{t .Lang "security.policy_never"}}{{else}}{{t .Lang "security.policy_last" (.Data.LastPolicy.Format "2006-01-02 15:04:05")}}{{end}}</p>
-<h2>{{t .Lang "security.blocked_title"}}</h2>
-{{if .Data.Blocks}}
-<div class="table-wrap"><table>
-  <thead><tr><th>{{t .Lang "security.col_ip"}}</th><th>{{t .Lang "security.col_bucket"}}</th><th>{{t .Lang "security.col_until"}}</th><th>{{t .Lang "security.col_failures"}}</th><th>{{t .Lang "security.col_level"}}</th><th></th></tr></thead>
-  <tbody>
-  {{range .Data.Blocks}}
-  <tr>
-    <td><code>{{.IP}}</code></td>
-    <td>{{t $.Lang (printf "security.bucket.%s" .Bucket)}}</td>
-    <td>{{.Until.Format "2006-01-02 15:04"}} UTC <span class="muted">({{t $.Lang "security.left" .Left}})</span></td>
-    <td>{{.Failures}}</td>
-    <td>{{.Level}}</td>
-    <td>
-      <form method="post" action="/security/unblock" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="hidden" name="bucket" value="{{.Bucket}}">
-        <input type="hidden" name="ip" value="{{.IP}}">
-        <button type="submit">{{t $.Lang "security.unblock"}}</button>
-      </form>
-    </td>
-  </tr>
-  {{end}}
-  </tbody>
-</table></div>
-{{else}}<p class="muted">{{t .Lang "security.none"}}</p>{{end}}
-<h2>{{t .Lang "security.allowlist_title"}}</h2>
-<p class="muted">{{t .Lang "security.allowlist_hint"}}</p>
-<form method="post" action="/security/allowlist">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label for="allowlist">{{t .Lang "security.allowlist_label"}}</label>
-  <textarea id="allowlist" name="allowlist" rows="6" cols="40" spellcheck="false">{{.Data.Allowlist}}</textarea>
-  <button type="submit">{{t .Lang "common.save"}}</button>
-</form>
+<div class="page-header">
+  <div>
+    <h1>{{t .Lang "security.title"}}</h1>
+    <p>{{if .Data.LastPolicy.IsZero}}{{t .Lang "security.policy_never"}}{{else}}{{t .Lang "security.policy_last" (.Data.LastPolicy.Format "2006-01-02 15:04:05")}}{{end}}</p>
+  </div>
+</div>
+{{with .Data.Error}}<p class="alert alert-error" role="alert">{{t $.Lang . $.Data.ErrorArg}}</p>{{end}}
+{{if .Data.GatewaySeen.IsZero}}{{else}}<p class="alert alert-warn" role="status">{{t .Lang "security.gateway_warning" (.Data.GatewaySeen.Format "2006-01-02 15:04")}}</p>{{end}}
+<p class="page-intro">{{t .Lang "security.intro"}}</p>
+
+<section class="card" aria-labelledby="blocked-h">
+  <div class="card-header"><h2 id="blocked-h">{{t .Lang "security.blocked_title"}}{{with .Data.Blocks}}<span class="count">{{len .}}</span>{{end}}</h2></div>
+  {{if .Data.Blocks}}
+  <div class="table-wrap"><table class="data cards-sm">
+    <thead><tr><th scope="col">{{t .Lang "security.col_ip"}}</th><th scope="col">{{t .Lang "security.col_bucket"}}</th><th scope="col">{{t .Lang "security.col_until"}}</th><th scope="col" class="num">{{t .Lang "security.col_failures"}}</th><th scope="col" class="num">{{t .Lang "security.col_level"}}</th><th scope="col" class="actions"><span class="sr-only">{{t .Lang "security.unblock"}}</span></th></tr></thead>
+    <tbody>
+    {{range .Data.Blocks}}
+    <tr>
+      <td><code>{{.IP}}</code></td>
+      <td data-label="{{t $.Lang "security.col_bucket"}}">{{t $.Lang (printf "security.bucket.%s" .Bucket)}}</td>
+      <td class="nowrap" data-label="{{t $.Lang "security.col_until"}}">{{.Until.Format "2006-01-02 15:04"}} UTC <span class="muted">({{t $.Lang "security.left" .Left}})</span></td>
+      <td class="num" data-label="{{t $.Lang "security.col_failures"}}">{{.Failures}}</td>
+      <td class="num" data-label="{{t $.Lang "security.col_level"}}">{{.Level}}</td>
+      <td class="actions">
+        <form method="post" action="/security/unblock" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="bucket" value="{{.Bucket}}">
+          <input type="hidden" name="ip" value="{{.IP}}">
+          <button type="submit">{{t $.Lang "security.unblock"}}</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<div class="empty"><p>{{t .Lang "security.none"}}</p></div>{{end}}
+</section>
+
+<section class="card" aria-labelledby="allow-h">
+  <div class="card-header"><div><h2 id="allow-h">{{t .Lang "security.allowlist_title"}}</h2><p>{{t .Lang "security.allowlist_hint"}}</p></div></div>
+  <div class="card-body">
+  <form method="post" action="/security/allowlist" class="form-narrow">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="allowlist">{{t .Lang "security.allowlist_label"}}</label>
+      <textarea id="allowlist" name="allowlist" rows="6" cols="40" spellcheck="false" class="mono">{{.Data.Allowlist}}</textarea>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
+  </form>
+  </div>
+</section>
 {{end}}

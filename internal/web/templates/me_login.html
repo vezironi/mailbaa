@@ -1,15 +1,19 @@
 {{define "title"}}{{t .Lang "me.login.title"}}{{end}}
 {{define "content"}}
-<section class="login">
-  <h1>{{t .Lang "me.login.title"}}</h1>
+<section class="login" aria-labelledby="login-h">
+  <h1 id="login-h">{{t .Lang "me.login.title"}}</h1>
   <p class="muted">{{t .Lang "me.login.intro"}}</p>
-  {{if .Data.Error}}<p class="error" role="alert">{{t .Lang "me.login.error"}}</p>{{end}}
+  {{if .Data.Error}}<p class="alert alert-error" role="alert">{{t .Lang "me.login.error"}}</p>{{end}}
   <form method="post" action="/me/login">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="address">{{t .Lang "me.login.address"}}</label>
-    <input id="address" name="address" type="email" value="{{.Data.Address}}" autocomplete="username" required autofocus>
-    <label for="password">{{t .Lang "login.password"}}</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <div class="field">
+      <label for="address">{{t .Lang "me.login.address"}}</label>
+      <input id="address" name="address" type="email" value="{{.Data.Address}}" autocomplete="username" required autofocus>
+    </div>
+    <div class="field">
+      <label for="password">{{t .Lang "login.password"}}</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+    </div>
     <button type="submit">{{t .Lang "login.submit"}}</button>
   </form>
 </section>

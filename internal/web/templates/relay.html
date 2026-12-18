@@ -1,31 +1,53 @@
 {{define "title"}}{{t .Lang "relay.title"}}{{end}}
 {{define "content"}}
 {{$p := .Data}}
-<p><a href="/settings">{{t .Lang "relay.back_settings"}}</a></p>
-<h1>{{t .Lang "relay.title"}}</h1>
-<p class="muted">{{t .Lang "relay.intro"}}</p>
-{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
-{{with $p.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
-{{if $p.Saved}}<p role="status">{{t .Lang "settings.saved"}}</p>{{end}}
+<div class="page-header">
+  <div>
+    <p class="crumb"><a href="/settings">{{t .Lang "relay.back_settings"}}</a></p>
+    <h1>{{t .Lang "relay.title"}}</h1>
+    <div class="page-meta">{{if $p.Enabled}}<span class="badge badge-ok">{{t .Lang "common.active"}}</span>{{else}}<span class="badge badge-none">{{t .Lang "common.inactive"}}</span>{{end}}</div>
+  </div>
+</div>
+<p class="page-intro">{{t .Lang "relay.intro"}}</p>
+{{with $p.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with $p.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
+{{if $p.Saved}}<p class="alert alert-ok" role="status">{{t .Lang "settings.saved"}}</p>{{end}}
 
-<form method="post" action="/settings/relay" class="grid">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="enabled" value="0">
-  <label><input type="checkbox" name="enabled" value="1"{{if $p.Enabled}} checked{{end}}> {{t .Lang "relay.enabled"}}</label>
-  <label for="relay_host">{{t .Lang "relay.host"}}</label>
-  <input id="relay_host" name="host" value="{{$p.Host}}" autocomplete="off" spellcheck="false" placeholder="email-smtp.eu-west-1.amazonaws.com">
-  <label for="relay_port">{{t .Lang "relay.port"}}</label>
-  <select id="relay_port" name="port">
-    {{range $p.Ports}}<option value="{{.}}"{{if eq . $p.Port}} selected{{end}}>{{.}}{{if eq . 465}} ({{t $.Lang "relay.tls_wrapper"}}){{else}} ({{t $.Lang "relay.tls_starttls"}}){{end}}</option>{{end}}
-  </select>
-  <label for="relay_username">{{t .Lang "relay.username"}}</label>
-  <input id="relay_username" name="username" value="{{$p.Username}}" autocomplete="off" spellcheck="false">
-  <label for="relay_password">{{t .Lang "relay.password"}}</label>
-  <input id="relay_password" name="password" type="password" value="" autocomplete="new-password">
-  {{if $p.HasPassword}}<p class="muted">{{t .Lang "relay.password_keep"}}</p>{{end}}
-  <label for="relay_spf">{{t .Lang "relay.spf_include"}}</label>
-  <input id="relay_spf" name="spf_include" value="{{$p.SPFInclude}}" autocomplete="off" spellcheck="false" placeholder="amazonses.com">
-  <p class="muted">{{t .Lang "relay.spf_include_hint"}}</p>
-  <button type="submit">{{t .Lang "common.save"}}</button>
-</form>
+<section class="card" aria-labelledby="relay-h">
+  <div class="card-header"><h2 id="relay-h">{{t .Lang "relay.settings_link"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/settings/relay" class="form-wide">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="enabled" value="0">
+    <label class="field-check"><input type="checkbox" name="enabled" value="1"{{if $p.Enabled}} checked{{end}}> {{t .Lang "relay.enabled"}}</label>
+    <div class="fields">
+      <div class="field">
+        <label for="relay_host">{{t .Lang "relay.host"}}</label>
+        <input id="relay_host" name="host" value="{{$p.Host}}" autocomplete="off" spellcheck="false" placeholder="email-smtp.eu-west-1.amazonaws.com">
+      </div>
+      <div class="field">
+        <label for="relay_port">{{t .Lang "relay.port"}}</label>
+        <select id="relay_port" name="port">
+          {{range $p.Ports}}<option value="{{.}}"{{if eq . $p.Port}} selected{{end}}>{{.}}{{if eq . 465}} ({{t $.Lang "relay.tls_wrapper"}}){{else}} ({{t $.Lang "relay.tls_starttls"}}){{end}}</option>{{end}}
+        </select>
+      </div>
+      <div class="field">
+        <label for="relay_username">{{t .Lang "relay.username"}}</label>
+        <input id="relay_username" name="username" value="{{$p.Username}}" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="relay_password">{{t .Lang "relay.password"}}</label>
+        <input id="relay_password" name="password" type="password" value="" autocomplete="new-password"{{if $p.HasPassword}} aria-describedby="relay_password_help"{{end}}>
+        {{if $p.HasPassword}}<span class="field-help" id="relay_password_help">{{t .Lang "relay.password_keep"}}</span>{{end}}
+      </div>
+      <div class="field wide">
+        <label for="relay_spf">{{t .Lang "relay.spf_include"}}</label>
+        <input id="relay_spf" name="spf_include" value="{{$p.SPFInclude}}" autocomplete="off" spellcheck="false" placeholder="amazonses.com" aria-describedby="relay_spf_help">
+        <span class="field-help" id="relay_spf_help">{{t .Lang "relay.spf_include_hint"}}</span>
+      </div>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
+  </form>
+  </div>
+</section>
 {{end}}

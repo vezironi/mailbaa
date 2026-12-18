@@ -1,100 +1,138 @@
 {{define "title"}}{{t .Lang "settings.title"}}{{end}}
 {{define "content"}}
 {{$p := .Data}}
-<p><a href="/">{{t .Lang "common.back_domains"}}</a></p>
-<h1>{{t .Lang "settings.title"}}</h1>
-{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
-{{with $p.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
-{{if $p.Saved}}<p role="status">{{t .Lang "settings.saved"}}</p>{{end}}
+<div class="page-header">
+  <div>
+    <h1>{{t .Lang "settings.title"}}</h1>
+    <p>{{t .Lang "settings.hostname"}}: <code>{{$p.Hostname}}</code></p>
+  </div>
+</div>
+{{with $p.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with $p.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
+{{if $p.Saved}}<p class="alert alert-ok" role="status">{{t .Lang "settings.saved"}}</p>{{end}}
 
-<section>
-  <h2>{{t .Lang "settings.network"}}</h2>
-  <dl class="limits"><dt>{{t .Lang "settings.hostname"}}</dt><dd><code>{{$p.Hostname}}</code></dd></dl>
-  <form method="post" action="/settings" class="grid">
+<section class="card" id="network" aria-labelledby="network-h">
+  <div class="card-header"><h2 id="network-h">{{t .Lang "settings.network"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/settings" class="form-wide">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="public_ipv4">{{t .Lang "settings.ipv4"}}</label>
-    <input id="public_ipv4" name="public_ipv4" value="{{$p.IPv4}}" inputmode="decimal" autocomplete="off">
-    <label for="public_ipv6">{{t .Lang "settings.ipv6"}}</label>
-    <input id="public_ipv6" name="public_ipv6" value="{{$p.IPv6}}" autocomplete="off">
-    <button type="submit">{{t .Lang "common.save"}}</button>
+    <div class="fields">
+      <div class="field">
+        <label for="public_ipv4">{{t .Lang "settings.ipv4"}}</label>
+        <input id="public_ipv4" name="public_ipv4" value="{{$p.IPv4}}" inputmode="decimal" autocomplete="off" class="mono">
+      </div>
+      <div class="field">
+        <label for="public_ipv6">{{t .Lang "settings.ipv6"}}</label>
+        <input id="public_ipv6" name="public_ipv6" value="{{$p.IPv6}}" autocomplete="off" class="mono">
+      </div>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
   </form>
+  </div>
 </section>
 
 {{if $p.Proxy}}
-<section id="proxy-cert">
-  <h2>{{t .Lang "proxy.cert_title"}}</h2>
-  <p class="muted">{{t .Lang "proxy.cert_intro"}}</p>
-  <form method="post" action="/settings/proxy-cert" class="grid">
+<section class="card" id="proxy-cert" aria-labelledby="proxy-cert-h">
+  <div class="card-header"><div><h2 id="proxy-cert-h">{{t .Lang "proxy.cert_title"}}</h2><p>{{t .Lang "proxy.cert_intro"}}</p></div></div>
+  <div class="card-body">
+  <form method="post" action="/settings/proxy-cert" class="form-wide">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="proxy_token_id">{{t .Lang "proxy.cert_token"}}</label>
-    <select id="proxy_token_id" name="token_id">
-      <option value=""{{if eq $p.ProxyTokenID 0}} selected{{end}}>{{t .Lang "proxy.cert_manual_option"}}</option>
-      {{range $p.Tokens}}<option value="{{.ID}}"{{if eq .ID $p.ProxyTokenID}} selected{{end}}>{{.Label}} (…{{.Last4}})</option>{{end}}
-    </select>
-    {{if $p.ProxyTokenOther}}<p class="muted">{{t .Lang "proxy.cert_token_other" $p.ProxyTokenID}}</p>
-    <label><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear"}}</label>{{end}}
-    {{if $p.ProxyTokenDangling}}<p class="warn" role="status">{{t .Lang "proxy.cert_token_dangling" $p.ProxyTokenID}}</p>
-    <label><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear_dangling"}}</label>{{end}}
-    <button type="submit">{{t .Lang "common.save"}}</button>
+    <div class="field">
+      <label for="proxy_token_id">{{t .Lang "proxy.cert_token"}}</label>
+      <select id="proxy_token_id" name="token_id">
+        <option value=""{{if eq $p.ProxyTokenID 0}} selected{{end}}>{{t .Lang "proxy.cert_manual_option"}}</option>
+        {{range $p.Tokens}}<option value="{{.ID}}"{{if eq .ID $p.ProxyTokenID}} selected{{end}}>{{.Label}} (…{{.Last4}})</option>{{end}}
+      </select>
+    </div>
+    {{if $p.ProxyTokenOther}}<p class="field-help">{{t .Lang "proxy.cert_token_other" $p.ProxyTokenID}}</p>
+    <label class="field-check"><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear"}}</label>{{end}}
+    {{if $p.ProxyTokenDangling}}<p class="alert alert-warn" role="status">{{t .Lang "proxy.cert_token_dangling" $p.ProxyTokenID}}</p>
+    <label class="field-check"><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear_dangling"}}</label>{{end}}
+    {{if not $p.Tokens}}<p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>{{end}}
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
   </form>
-  {{if not $p.Tokens}}<p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>{{end}}
-  <p class="muted">{{t .Lang "proxy.cert_dns01_hint"}}</p>
-  <p class="muted">{{t .Lang "proxy.cert_manual_hint" $p.CertsDir}}</p>
+  </div>
+  <div class="card-body">
+    <p class="muted">{{t .Lang "proxy.cert_dns01_hint"}}</p>
+    <p class="muted">{{t .Lang "proxy.cert_manual_hint" $p.CertsDir}}</p>
+  </div>
 </section>
 {{end}}
 
-<section>
-  <h2>{{t .Lang "relay.title"}}</h2>
-  <p class="muted">{{t .Lang "relay.settings_hint"}} <a href="/settings/relay">{{t .Lang "relay.settings_link"}}</a></p>
-</section>
-
-<section>
-  <h2>{{t .Lang "backup.title"}}</h2>
-  <p class="muted">{{t .Lang "backup.settings_hint"}} <a href="/settings/backup">{{t .Lang "backup.settings_link"}}</a></p>
-</section>
-
-<section>
-  <h2>{{t .Lang "settings.security"}}</h2>
-  <form method="post" action="/settings/2fa" class="grid">
+<section class="card" id="admin-2fa" aria-labelledby="sec-h">
+  <div class="card-header"><h2 id="sec-h">{{t .Lang "settings.security"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/settings/2fa">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label><input type="checkbox" name="require_2fa" value="1"{{if $p.Require2FA}} checked{{end}}> {{t .Lang "settings.require_2fa"}}</label>
-    <p class="muted">{{t .Lang "settings.require_2fa_hint"}}</p>
-    <button type="submit">{{t .Lang "common.save"}}</button>
+    <div class="field-check">
+      <input type="checkbox" id="require_2fa" name="require_2fa" value="1" aria-describedby="require_2fa_help"{{if $p.Require2FA}} checked{{end}}>
+      <div><label for="require_2fa">{{t .Lang "settings.require_2fa"}}</label><span class="field-help" id="require_2fa_help">{{t .Lang "settings.require_2fa_hint"}}</span></div>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
   </form>
+  </div>
 </section>
 
-<section>
-  <h2>{{t .Lang "settings.dns_title"}}</h2>
-  <p class="muted">{{t .Lang "settings.dns_intro"}}</p>
+<h2 class="section-title">{{t .Lang "settings.subpages"}}</h2>
+<div class="card-grid">
+  <section class="card link-card" aria-labelledby="relay-h">
+    <div class="card-header"><h3 id="relay-h">{{t .Lang "relay.title"}}</h3></div>
+    <div class="card-body">
+      <p class="muted">{{t .Lang "relay.settings_hint"}}</p>
+      <a class="btn btn-secondary btn-sm" href="/settings/relay">{{t .Lang "relay.settings_link"}}</a>
+    </div>
+  </section>
+  <section class="card link-card" aria-labelledby="backup-h">
+    <div class="card-header"><h3 id="backup-h">{{t .Lang "backup.title"}}</h3></div>
+    <div class="card-body">
+      <p class="muted">{{t .Lang "backup.settings_hint"}}</p>
+      <a class="btn btn-secondary btn-sm" href="/settings/backup">{{t .Lang "backup.settings_link"}}</a>
+    </div>
+  </section>
+</div>
+
+<section class="card" id="server-dns" aria-labelledby="server-dns-h">
+  <div class="card-header"><div><h2 id="server-dns-h">{{t .Lang "settings.dns_title"}}</h2><p>{{t .Lang "settings.dns_intro"}}</p></div></div>
   {{if $p.Manual}}
-  <h3>{{t .Lang "dns.cf_title"}}</h3>
-  {{if $p.Tokens}}
-  <form method="post" action="/settings/dns/preview" class="grid">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="token_id">{{t .Lang "dns.cf_token"}}</label>
-    <select id="token_id" name="token_id">
-      {{range $p.Tokens}}<option value="{{.ID}}">{{.Label}} (…{{.Last4}})</option>{{end}}
-    </select>
-    <button type="submit">{{t .Lang "dns.preview_button"}}</button>
-  </form>
-  {{else}}
-  <p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>
-  {{end}}
-  <h3>{{t .Lang "dns.manual_title"}}</h3>
-  <pre class="zone">{{range $p.Manual}}{{.}}
+  <div class="card-body">
+    <h3>{{t .Lang "dns.cf_title"}}</h3>
+    {{if $p.Tokens}}
+    <form method="post" action="/settings/dns/preview" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="field">
+        <label for="token_id">{{t .Lang "dns.cf_token"}}</label>
+        <select id="token_id" name="token_id">
+          {{range $p.Tokens}}<option value="{{.ID}}">{{.Label}} (…{{.Last4}})</option>{{end}}
+        </select>
+      </div>
+      <div class="form-actions"><button type="submit">{{t .Lang "dns.preview_button"}}</button></div>
+    </form>
+    {{else}}
+    <p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>
+    {{end}}
+  </div>
+  <div class="card-body">
+    <h3>{{t .Lang "dns.manual_title"}}</h3>
+    <pre class="zone">{{range $p.Manual}}{{.}}
 {{end}}</pre>
+  </div>
   {{else}}
-  <p class="warn">{{t .Lang "dns.error.no_public_ip"}}</p>
+  <div class="card-body"><p class="alert alert-warn">{{t .Lang "dns.error.no_public_ip"}}</p></div>
   {{end}}
 </section>
 
-<section id="dns-check">
-  <h2>{{t .Lang "check.server_title"}}</h2>
-  <p class="muted">{{t .Lang "check.server_intro"}}</p>
+<section class="card" id="dns-check" aria-labelledby="dns-check-h">
+  <div class="card-header">
+    <div><h2 id="dns-check-h">{{t .Lang "check.server_title"}}</h2><p>{{t .Lang "check.server_intro"}}</p></div>
+    <div class="card-header-actions">
+      <form method="post" action="/settings/dns/check" class="inline">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button type="submit" class="btn-secondary btn-sm">{{t .Lang "check.button"}}</button>
+      </form>
+    </div>
+  </div>
+  <div class="card-body">
   {{with $p.Check}}{{template "checkreport" .}}{{else}}<p><span class="badge badge-none">{{t .Lang "check.status.none"}}</span></p>{{end}}
-  <form method="post" action="/settings/dns/check">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit">{{t .Lang "check.button"}}</button>
-  </form>
+  </div>
 </section>
 {{end}}
