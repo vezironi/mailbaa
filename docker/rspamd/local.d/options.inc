@@ -8,3 +8,9 @@ dns {
   timeout = 2s;
   retransmits = 2;
 }
+
+# Map polling (upstream default 5min): the per-domain spam action comes
+# from the panel as an HTTP map (rspamd.conf.override) and should apply
+# within about a minute. Remote maps (maps.rspamd.com) send Expires of hours,
+# which rspamd honours over this; local file maps are checked more often too.
+map_watch_interval = 30s;

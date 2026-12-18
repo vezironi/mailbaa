@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test of the mailbaa stack (Plan 1, Task 13; DNS wizard and
-# autoconfig steps 11-15: Plan 2, Task 9).
+# autoconfig steps 11-15: Plan 2, Task 9; spam action and learning step 18d:
+# Plan 3, Task 6).
 #
 #   bash test/e2e/e2e.sh        (from the repo root)
 #
@@ -731,6 +732,129 @@ case "$res" in "303 "*) ;; *) fail "set send_limit_per_hour=0" "$res" ;; esac
 send_ali "e2e-limit-5-$RUN_ID"
 [ "$SW_RC" -eq 0 ] || fail "send after removing the limit" "$SW_OUT"
 pass "3 rcpts -> '$REJECT_REPLY'; 2 sent, 3rd 451; panel down -> 250 in ${took}s; after restart still 451; limit 0 -> sent; tester refused on :10031"
+
+# ---------------------------------------------------------------------------
+step "18d. spam action per domain: reject (554) vs Junk; X-Spam -> Junk; learning on IMAP move"
+# Mailbox-aware IMAP helpers.
+imap_uids_in() { # user pass mailbox subject -> UIDs
+	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/$3" \
+		-X "UID SEARCH SUBJECT \"$4\"" | tr -d '\r' | sed -n 's/^\* SEARCH *//p'
+}
+wait_mail_in() { # user pass mailbox subject seconds -> MAIL_UID
+	local deadline=$((SECONDS + $5)) uids
+	while :; do
+		uids="$(imap_uids_in "$1" "$2" "$3" "$4" || true)"
+		if [ -n "${uids// /}" ]; then
+			MAIL_UID="${uids%% *}"
+			return 0
+		fi
+		[ "$SECONDS" -ge "$deadline" ] && fail "no message '$4' in $1 $3 after $5s"
+		sleep 1
+	done
+}
+rspamd_log_wait() { # fixed-string seconds -> waits for it in the rspamd log
+	local deadline=$((SECONDS + $2))
+	until "${DC[@]}" logs --no-color rspamd 2>&1 | grep -qF "$1"; do
+		[ "$SECONDS" -ge "$deadline" ] && fail "rspamd log has no '$1' after $2s" "$("${DC[@]}" logs --no-color --tail 30 dovecot 2>&1)"
+		sleep 1
+	done
+}
+spam_to() { # to subject [extra swaks args] (port 25, forced score 20)
+	local to="$1" subj="$2"
+	shift 2
+	sw --server postfix:25 --from x@disari.test --to "$to" --header "Subject: $subj" \
+		--add-header "X-Mailbaa-E2E: spam" --body "spam action test" "$@"
+}
+
+# The controller and the settings map are internal: tester refused.
+code="$(t curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://rspamd:11334/stat)"
+[ "$code" = 401 ] || fail "rspamd controller from the tester: HTTP $code, want 401"
+code="$(t curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Password: q1' http://rspamd:11334/stat)"
+[ "$code" = 401 ] || fail "rspamd controller with the upstream default password: HTTP $code, want 401"
+code="$(t curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://panel:8081/rspamd/settings)"
+[ "$code" = 403 ] || fail "settings map from the tester: HTTP $code, want 403"
+code="$("${DC[@]}" exec -T dovecot curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://rspamd:11334/stat)"
+[ "$code" = 200 ] || fail "rspamd controller from dovecot (secure_ip): HTTP $code, want 200"
+
+# Default (reject): a score above 15 is refused at the end of DATA.
+spam_to veli@ornek.test "e2e-spam-reject-$RUN_ID"
+reply="$(reply_after '[.]$')"
+[ "$SW_RC" -ne 0 ] && grep -qE '^554 ' <<<"$reply" || fail "spam to a reject domain: want 554, got '$reply'" "$SW_OUT"
+REJ_REPLY="$reply"
+
+# diger.test -> Junk (from the domain page). Rspamd polls the map.
+page="$(panel_get "/domains/$DIGER_ID")"
+grep -q 'name="spam_action"' <<<"$page" || fail "no spam action field on the domain page"
+res="$(panel_post "/domains/$DIGER_ID" "csrf=$SESSION_CSRF" spam_action=junk)"
+case "$res" in "303 "*) ;; *) fail "set spam_action=junk" "$res" ;; esac
+# Every rspamd worker must have the new map: retry the real thing (each
+# refused attempt delivers nothing) until the milter accepts it.
+SUBJJ="e2e-spam-junk-$RUN_ID"
+t0=$SECONDS
+while :; do
+	spam_to ayse@diger.test "$SUBJJ"
+	[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 ' <<<"$SW_OUT" && break
+	grep -qE '^554 ' <<<"$(reply_after '[.]$')" || fail "spam to the Junk domain: unexpected reply" "$SW_OUT"
+	[ $((SECONDS - t0)) -ge 120 ] && fail "spam to diger.test still rejected 120s after the change" "$SW_OUT"
+	sleep 3
+done
+took=$((SECONDS - t0))
+
+# Junk domain: delivered into Junk with X-Spam: Yes.
+wait_mail_in ayse@diger.test "$AYSE_PW" Junk "$SUBJJ" 30
+hdrs="$(t curl -sk --max-time 20 -u "ayse@diger.test:$AYSE_PW" "imaps://dovecot/Junk;UID=$MAIL_UID" | tr -d '\r' | headers_unfolded)"
+grep -qx 'X-Spam: Yes' <<<"$hdrs" || fail "message in Junk has no 'X-Spam: Yes'" "$hdrs"
+[ -z "$(imap_uids ayse@diger.test "$AYSE_PW" "$SUBJJ")" ] || fail "spam also in ayse's INBOX"
+
+# GTUBE stays a hard reject even for a Junk domain (rspamd checks it before
+# any settings rule).
+sw --server postfix:25 --from x@disari.test --to ayse@diger.test \
+	--header "Subject: gtube-junk-$RUN_ID" --body "$GTUBE"
+reply="$(reply_after '[.]$')"
+[ "$SW_RC" -ne 0 ] && grep -qE '^554 5\.7\.1 Gtube pattern' <<<"$reply" || fail "GTUBE to the Junk domain: want 554 Gtube, got '$reply'" "$SW_OUT"
+
+# Mixed recipients (ruling R34): one Junk-domain recipient -> nobody rejects,
+# both get it in Junk.
+SUBJM="e2e-spam-mixed-$RUN_ID"
+MID_M="mixed-$RUN_ID@e2e.test"
+spam_to veli@ornek.test,ayse@diger.test "$SUBJM" --header "Message-Id: <$MID_M>"
+[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 ' <<<"$SW_OUT" || fail "mixed-recipient spam not accepted" "$SW_OUT"
+wait_mail_in veli@ornek.test "$VELI_PW" Junk "$SUBJM" 30
+wait_mail_in ayse@diger.test "$AYSE_PW" Junk "$SUBJM" 30
+
+# Learning: moving a message into Junk teaches spam, out of Junk ham, out
+# of Junk into Trash nothing.
+SUBJL="e2e-learn-$RUN_ID"
+MID="learn-$RUN_ID@e2e.test"
+LEARN_BODY="The quarterly report about garden furniture shipments arrived late again because the warehouse in the north was closed for inventory counting during the holiday week and nobody told the logistics team about it before the trucks left the depot on Monday."
+sw --server postfix:25 --from x@disari.test --to veli@ornek.test --header "Subject: $SUBJL" \
+	--header "Message-Id: <$MID>" --body "$LEARN_BODY"
+[ "$SW_RC" -eq 0 ] || fail "learning test message not accepted" "$SW_OUT"
+wait_mail_in veli@ornek.test "$VELI_PW" INBOX "$SUBJL" 30
+t curl -sk --max-time 20 -u "veli@ornek.test:$VELI_PW" "imaps://dovecot/INBOX" -X "UID MOVE $MAIL_UID Junk" >/dev/null ||
+	fail "IMAP MOVE INBOX -> Junk"
+rspamd_log_wait "learned message as spam: $MID" 30
+wait_mail_in veli@ornek.test "$VELI_PW" Junk "$SUBJL" 10
+t curl -sk --max-time 20 -u "veli@ornek.test:$VELI_PW" "imaps://dovecot/Junk" -X "UID MOVE $MAIL_UID INBOX" >/dev/null ||
+	fail "IMAP MOVE Junk -> INBOX"
+rspamd_log_wait "learned message as ham: $MID" 30
+learned="$("${DC[@]}" exec -T rspamd rspamc stat | sed -n 's/^Messages learned: //p' | tr -d '\r')"
+[ "${learned:-0}" -ge 2 ] || fail "rspamc stat: Messages learned = '$learned', want >= 2"
+# Junk -> Trash: no ham learning.
+wait_mail_in veli@ornek.test "$VELI_PW" Junk "$SUBJM" 10
+t curl -sk --max-time 20 -u "veli@ornek.test:$VELI_PW" "imaps://dovecot/Junk" -X "UID MOVE $MAIL_UID Trash" >/dev/null ||
+	fail "IMAP MOVE Junk -> Trash"
+wait_mail_in veli@ornek.test "$VELI_PW" Trash "$SUBJM" 10
+sleep 3
+if "${DC[@]}" logs --no-color rspamd 2>&1 | grep -qF "learned message as ham: $MID_M"; then
+	fail "Junk -> Trash was learned as ham"
+fi
+if "${DC[@]}" logs --no-color dovecot 2>&1 | grep -qiE 'sieve.*(error|failed)'; then
+	fail "sieve errors in the dovecot log" "$("${DC[@]}" logs --no-color dovecot 2>&1 | grep -iE 'sieve.*(error|failed)' | tail -5)"
+fi
+res="$(panel_post "/domains/$DIGER_ID" "csrf=$SESSION_CSRF" spam_action=reject)"
+case "$res" in "303 "*) ;; *) fail "set spam_action=reject" "$res" ;; esac
+pass "reject domain -> '$REJ_REPLY'; Junk domain active in rspamd after ${took}s, spam in Junk with X-Spam: Yes, GTUBE still 554; mixed rcpts -> both Junk; MOVE into Junk -> learned spam, out -> ham, to Trash -> nothing; controller 401 and map 403 for the tester"
 
 # ---------------------------------------------------------------------------
 step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"

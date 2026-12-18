@@ -36,6 +36,7 @@ type domainFields struct {
 	MaxMailboxQuota string
 	DefaultQuota    string
 	SendLimit       string
+	SpamAction      string
 }
 
 func fieldsFromDomain(d store.Domain) domainFields {
@@ -48,6 +49,7 @@ func fieldsFromDomain(d store.Domain) domainFields {
 		MaxMailboxQuota: f(mib(d.MaxMailboxQuota)),
 		DefaultQuota:    f(mib(d.DefaultQuota)),
 		SendLimit:       strconv.Itoa(d.SendLimitPerHour),
+		SpamAction:      d.SpamAction,
 	}
 }
 
@@ -64,6 +66,7 @@ func (f domainFields) overlay(form url.Values) domainFields {
 	set(&f.MaxMailboxQuota, "max_mailbox_quota")
 	set(&f.DefaultQuota, "default_quota")
 	set(&f.SendLimit, "send_limit_per_hour")
+	set(&f.SpamAction, "spam_action")
 	if form.Has("active") {
 		f.Active = form.Get("active") != "0"
 	}
@@ -72,7 +75,8 @@ func (f domainFields) overlay(form url.Values) domainFields {
 
 // applyDomainForm copies the fields present in form onto d. Limit fields
 // (and active) are applied only when limits is true; for domain admins they
-// are ignored even if submitted. Sizes are in MiB.
+// are ignored even if submitted. The spam action is a per-domain preference
+// that domain admins may change too (ruling R32). Sizes are in MiB.
 func applyDomainForm(d *store.Domain, form url.Values, limits bool) error {
 	setN := func(dst *int64, key string, parse func(string) (int64, error)) error {
 		if !form.Has(key) {
@@ -109,6 +113,14 @@ func applyDomainForm(d *store.Domain, form url.Values, limits bool) error {
 	}
 	if err := setN(&d.DefaultQuota, "default_quota", parseMiB); err != nil {
 		return err
+	}
+	if form.Has("spam_action") {
+		switch a := form.Get("spam_action"); a {
+		case store.SpamReject, store.SpamJunk:
+			d.SpamAction = a
+		default:
+			return store.ErrInvalidSpamAction
+		}
 	}
 	if d.DefaultQuota == 0 {
 		d.DefaultQuota = defaultQuotaBytes
@@ -327,7 +339,7 @@ func (s *Server) handleDomainUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		form := r.PostForm
 		if !limits { // never echo limit fields a domain admin may not set
-			form = url.Values{"default_quota": r.PostForm["default_quota"]}
+			form = url.Values{"default_quota": r.PostForm["default_quota"], "spam_action": r.PostForm["spam_action"]}
 		}
 		s.renderDomain(w, r, http.StatusUnprocessableEntity, d,
 			domainPage{Settings: fieldsFromDomain(d).overlay(form), Error: key})

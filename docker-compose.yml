@@ -18,6 +18,11 @@
 # auth policy requests (brute-force protection) only from dovecot's fixed
 # address with a token; the Dovecot entrypoint (root) copies that token and
 # the hash nonce from mb-agent into a root-only config include.
+# Spam (Plan 3, Task 6): rspamd fetches its settings map (the per-domain
+# spam action) from the panel's :8081, which answers only rspamd's fixed
+# address; rspamd's controller :11334 (never published) takes spam/ham
+# learning requests from dovecot's fixed address without a password and
+# from nobody else (no shared secret; rspamd mounts no shared volume).
 # The panel's :10031 (never published) is the Postfix policy service for the
 # hourly send limit; it answers only postfix's fixed address. The smarthost
 # relay set in the panel goes to mb-agent as relay/relay.json; the Postfix
@@ -134,13 +139,20 @@ services:
     image: mailbaa/rspamd:dev
     # GID 5001 (mailbaa): read the panel's DKIM keys and selector map.
     group_add: ["5001"]
+    environment:
+      # secure_ip of the controller (:11334, never published): Dovecot's
+      # spam/ham learning needs no password from this address only.
+      RSPAMD_DOVECOT_IP: ${MAILBAA_IP_PREFIX:-172.31.250}.10
+      # The panel serves the settings map (per-domain spam action) on :8081.
+      RSPAMD_PANEL_IP: ${MAILBAA_IP_PREFIX:-172.31.250}.20
     volumes:
       - mb-dkim:/data/dkim:ro
       - mb-rspamd:/var/lib/rspamd
     networks:
       mailbaa:
         ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.250}.40
-    depends_on: [redis, unbound]
+    # panel: serves the settings map (per-domain spam action).
+    depends_on: [redis, unbound, panel]
     mem_limit: 384m
 
   redis:

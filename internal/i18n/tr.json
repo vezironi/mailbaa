@@ -33,6 +33,10 @@
   "domain.max_mailbox_quota": "Kutu başına kota üst sınırı (MiB)",
   "domain.default_quota": "Yeni kutular için varsayılan kota (MiB)",
   "domain.send_limit": "Saatlik gönderim sınırı",
+  "domain.spam_action": "Spam eylemi",
+  "domain.spam_reject": "Reddet",
+  "domain.spam_junk": "Junk klasörüne taşı",
+  "domain.spam_hint": "Spam puanı ret eşiğini (15) aşan iletiler: Reddet seçiliyse gönderene geri çevrilir, Junk seçiliyse alıcının Junk klasörüne konur. İletinin bir alıcısı bile Junk seçili bir domaindeyse ileti reddedilmez, tüm alıcılara Junk klasörüne gider. Değişiklik yaklaşık bir dakika içinde etkinleşir. Kullanıcılar bir iletiyi Junk klasörüne taşıyınca spam, Junk'tan çıkarınca spam değil olarak öğretilir.",
   "domain.zero_unlimited": "Sınırlarda 0 sınırsız demektir. Varsayılan kota 0 ise 1024 MiB kullanılır.",
   "domain.mailboxes": "Posta kutuları",
   "domain.no_mailboxes": "Bu domainde henüz posta kutusu yok.",
@@ -119,6 +123,7 @@
   "error.invalid_username": "Geçersiz kullanıcı adı.",
   "error.invalid_role": "Geçersiz rol.",
   "error.invalid_number": "Sayı alanlarına 0 veya pozitif bir tam sayı girin.",
+  "error.invalid_spam_action": "Geçersiz spam eylemi.",
 
   "layout.cftokens": "Cloudflare",
   "layout.settings": "Ayarlar",

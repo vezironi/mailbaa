@@ -29,6 +29,11 @@ services:
   rspamd:
     volumes:
       - ./test/e2e/rspamd-greylist.conf:/etc/rspamd/local.d/greylist.conf:ro
+      # add_header 14 instead of 6: plain test mail scores about 12 here.
+      - ./test/e2e/rspamd-actions.conf:/etc/rspamd/local.d/actions.conf:ro
+      # "X-Mailbaa-E2E: spam" scores 20 (above reject = 15).
+      - ./test/e2e/rspamd-e2e-spam.conf:/etc/rspamd/local.d/multimap.conf:ro
+      - ./test/e2e/rspamd-e2e-spam.map:/etc/rspamd/local.d/e2e_spam.map:ro
   cfmock:
     build: ./test/e2e/cfmock
     image: mailbaa/e2e-cfmock:dev

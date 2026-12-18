@@ -37,6 +37,26 @@ type Domain struct {
 	MaxMailboxQuota  int64
 	DefaultQuota     int64
 	SendLimitPerHour int
+	// SpamAction is SpamReject or SpamJunk (what happens to mail at or
+	// above rspamd's reject score); empty is SpamReject on write.
+	SpamAction string
+}
+
+// Spam actions of a domain (domains.spam_action).
+const (
+	SpamReject = "reject"
+	SpamJunk   = "junk"
+)
+
+// normSpamAction maps "" to SpamReject and refuses unknown values.
+func normSpamAction(a string) (string, error) {
+	switch a {
+	case "", SpamReject:
+		return SpamReject, nil
+	case SpamJunk:
+		return SpamJunk, nil
+	}
+	return "", ErrInvalidSpamAction
 }
 
 // NormalizeDomain trims, lowercases, drops a trailing dot and converts to
@@ -45,7 +65,7 @@ func NormalizeDomain(in string) (ascii, unicode string, err error) {
 	return addr.NormalizeDomain(in)
 }
 
-const domainCols = `id, name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour`
+const domainCols = `id, name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour, spam_action`
 
 type scanner interface{ Scan(...any) error }
 
@@ -53,7 +73,7 @@ func scanDomain(r scanner) (Domain, error) {
 	var d Domain
 	var active int
 	if err := r.Scan(&d.ID, &d.Name, &active, &d.MaxMailboxes, &d.MaxTotalQuota,
-		&d.MaxMailboxQuota, &d.DefaultQuota, &d.SendLimitPerHour); err != nil {
+		&d.MaxMailboxQuota, &d.DefaultQuota, &d.SendLimitPerHour, &d.SpamAction); err != nil {
 		return Domain{}, err
 	}
 	d.Active = active != 0
@@ -91,6 +111,9 @@ func (s *Store) CreateDomain(d Domain) (Domain, error) {
 	if d.DefaultQuota == 0 {
 		d.DefaultQuota = 1073741824
 	}
+	if d.SpamAction, err = normSpamAction(d.SpamAction); err != nil {
+		return Domain{}, err
+	}
 	var n int
 	if err := s.DB.QueryRow(`SELECT count(*) FROM domain_aliases WHERE alias_name=?`, ascii).Scan(&n); err != nil {
 		return Domain{}, err
@@ -98,9 +121,9 @@ func (s *Store) CreateDomain(d Domain) (Domain, error) {
 	if n > 0 {
 		return Domain{}, ErrExists
 	}
-	res, err := s.DB.Exec(`INSERT INTO domains(name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour)
-		VALUES(?,?,?,?,?,?,?)`, ascii, b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota,
-		d.MaxMailboxQuota, d.DefaultQuota, d.SendLimitPerHour)
+	res, err := s.DB.Exec(`INSERT INTO domains(name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour, spam_action)
+		VALUES(?,?,?,?,?,?,?,?)`, ascii, b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota,
+		d.MaxMailboxQuota, d.DefaultQuota, d.SendLimitPerHour, d.SpamAction)
 	if err != nil {
 		if isUnique(err) {
 			return Domain{}, ErrExists
@@ -169,10 +192,14 @@ func (s *Store) ListDomains(ids []int64) ([]Domain, error) {
 
 // UpdateDomain updates the mutable fields (the name is immutable).
 func (s *Store) UpdateDomain(d Domain) error {
+	action, err := normSpamAction(d.SpamAction)
+	if err != nil {
+		return err
+	}
 	res, err := s.DB.Exec(`UPDATE domains SET active=?, max_mailboxes=?, max_total_quota=?,
-		max_mailbox_quota=?, default_quota=?, send_limit_per_hour=? WHERE id=?`,
+		max_mailbox_quota=?, default_quota=?, send_limit_per_hour=?, spam_action=? WHERE id=?`,
 		b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota, d.MaxMailboxQuota,
-		d.DefaultQuota, d.SendLimitPerHour, d.ID)
+		d.DefaultQuota, d.SendLimitPerHour, action, d.ID)
 	if err != nil {
 		return err
 	}

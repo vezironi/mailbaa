@@ -1,0 +1,14 @@
+#!/bin/sh
+# Sieve pipe program (sieve_pipe_bin_dir): rspamd-learn spam|ham, message on
+# stdin. Sends it to the rspamd controller, which accepts learn requests
+# from this container's fixed address without a password (secure_ip) and
+# from nowhere else. Runs as the mail user (vmail).
+set -eu
+case "${1:-}" in
+spam | ham) ;;
+*)
+	echo "usage: rspamd-learn spam|ham" >&2
+	exit 64
+	;;
+esac
+exec curl -sS --max-time 20 --fail -o /dev/null --data-binary @- "http://rspamd:11334/learn$1"

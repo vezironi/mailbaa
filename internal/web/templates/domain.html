@@ -215,6 +215,12 @@
     {{end}}
     <label for="default_quota">{{t .Lang "domain.default_quota"}}</label>
     <input id="default_quota" name="default_quota" inputmode="numeric" value="{{$f.DefaultQuota}}">
+    <label for="spam_action">{{t .Lang "domain.spam_action"}}</label>
+    <select id="spam_action" name="spam_action">
+      <option value="reject"{{if ne $f.SpamAction "junk"}} selected{{end}}>{{t .Lang "domain.spam_reject"}}</option>
+      <option value="junk"{{if eq $f.SpamAction "junk"}} selected{{end}}>{{t .Lang "domain.spam_junk"}}</option>
+    </select>
+    <p class="muted">{{t .Lang "domain.spam_hint"}}</p>
     <button type="submit">{{t .Lang "common.save"}}</button>
   </form>
 </section>

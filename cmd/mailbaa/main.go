@@ -194,8 +194,8 @@ type serveConfig struct {
 	// points it at the extra certificate manager's Nudge.
 	OnDomainsChanged func()
 	// SetInternal, when set, receives the internal listener's handler
-	// (Dovecot auth policy); not a flag. It is only called when the agent
-	// token directory (and so the policy token) is configured.
+	// (rspamd settings map; Dovecot auth policy only when the agent token
+	// directory, and so the policy token, is configured); not a flag.
 	SetInternal func(http.Handler)
 	// SetGuard, when set, receives the guard (runServe runs its flusher).
 	SetGuard func(*guard.Guard)
@@ -318,9 +318,14 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		}
 		cfg.SetPolicy(lim, netip.MustParseAddr(prefix+".30")) // postfix; validated by ServiceExempt
 	}
-	if cfg.SetInternal != nil && policyTok != "" {
-		dovecot := netip.MustParseAddr(prefix + ".10") // validated by ServiceExempt
-		cfg.SetInternal(web.PolicyHandler(g, dovecot, policyTok, nil))
+	if cfg.SetInternal != nil {
+		// Addresses validated by ServiceExempt.
+		mux := http.NewServeMux()
+		mux.Handle("/rspamd/settings", web.RspamdSettingsHandler(st, netip.MustParseAddr(prefix+".40")))
+		if policyTok != "" {
+			mux.Handle("/", web.PolicyHandler(g, netip.MustParseAddr(prefix+".10"), policyTok, nil))
+		}
+		cfg.SetInternal(mux)
 	}
 	return h, st, closeDBs, nil
 }
@@ -412,7 +417,7 @@ func runServe(args []string, stdout io.Writer) int {
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
 	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel)")
-	internalAddr := fs.String("internal", ":8081", "internal listen address (Dovecot auth policy; never publish it); empty = off")
+	internalAddr := fs.String("internal", ":8081", "internal listen address (Dovecot auth policy, rspamd settings map; never publish it); empty = off")
 	policyAddr := fs.String("policy", ":10031", "Postfix policy (send limit) listen address; answers only Postfix's fixed address; never publish it; empty = off")
 	fs.StringVar(&cfg.Hostname, "hostname", "", "mail server hostname (required)")
 	fs.BoolVar(&cfg.ACME, "acme", true, "obtain and renew a Let's Encrypt certificate via HTTP-01")
@@ -489,7 +494,7 @@ func runServe(args []string, stdout io.Writer) int {
 		internalSrv = newServer(internalH)
 		servers = append(servers, internalSrv)
 	} else {
-		fmt.Fprintln(stdout, "WARNING: internal listener off; Dovecot auth policy (brute-force protection for mail logins) unavailable")
+		fmt.Fprintln(stdout, "WARNING: internal listener off; Dovecot auth policy (brute-force protection for mail logins) and the per-domain spam action unavailable")
 	}
 
 	var policySrv *policy.Server
@@ -516,7 +521,7 @@ func runServe(args []string, stdout io.Writer) int {
 	go func() { errc <- httpsSrv.ServeTLS(httpsLn, "", "") }()
 	if internalSrv != nil {
 		go func() { errc <- internalSrv.Serve(internalLn) }()
-		fmt.Fprintf(stdout, "internal listener on %s (auth policy)\n", *internalAddr)
+		fmt.Fprintf(stdout, "internal listener on %s (auth policy, rspamd settings)\n", *internalAddr)
 	}
 	limDone, limStop := make(chan struct{}), make(chan struct{})
 	if policySrv != nil {

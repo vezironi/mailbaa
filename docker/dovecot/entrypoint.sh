@@ -40,6 +40,16 @@ mv /etc/dovecot/policy.conf.tmp /etc/dovecot/policy.conf
 umask 022
 unset nonce ptok
 
+# Global sieve scripts (spam into Junk, IMAPSieve learning): compiled here,
+# as root, next to the root-owned sources, so the vmail processes never
+# need to (and cannot) write the binaries. Needs policy.conf (doveconf).
+for f in /etc/dovecot/sieve/*.sieve; do
+	sievec "$f" || {
+		echo "dovecot: cannot compile $f" >&2
+		exit 1
+	}
+done
+
 watch_certs() {
 	while true; do
 		inotifywait -m -q -e close_write,moved_to --format '%f' /data/certs |

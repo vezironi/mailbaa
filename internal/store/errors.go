@@ -17,4 +17,6 @@ var (
 	ErrInvalidAddress = addr.ErrInvalidAddress
 	ErrInvalidRole    = errors.New("invalid role")
 	ErrInvalidName    = errors.New("invalid username")
+	// ErrInvalidSpamAction is a spam action other than SpamReject/SpamJunk.
+	ErrInvalidSpamAction = errors.New("invalid spam action")
 )

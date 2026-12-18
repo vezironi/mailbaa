@@ -93,6 +93,8 @@ func userErrorKey(err error) (key string, ok bool) {
 		return "error.password_too_long", true
 	case errors.Is(err, errInvalidNumber):
 		return "error.invalid_number", true
+	case errors.Is(err, store.ErrInvalidSpamAction):
+		return "error.invalid_spam_action", true
 	}
 	return "", false
 }

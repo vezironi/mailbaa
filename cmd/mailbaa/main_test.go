@@ -360,6 +360,20 @@ func TestPrepareAuthPolicy(t *testing.T) {
 	if c := post("10.88.7.20:1000", "Bearer "+toks[1]); c != 403 {
 		t.Fatalf("other source: %d", c)
 	}
+	// The rspamd settings map: rspamd's fixed address only, no token.
+	get := func(from string) int {
+		req := httptest.NewRequest("GET", "/rspamd/settings", nil)
+		req.RemoteAddr = from
+		rec := httptest.NewRecorder()
+		internal.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := get("10.88.7.40:1000"); c != 200 {
+		t.Fatalf("rspamd settings from rspamd: %d", c)
+	}
+	if c := get("10.88.7.10:1000"); c != 403 {
+		t.Fatalf("rspamd settings from dovecot: %d", c)
+	}
 	t.Setenv("MAILBAA_IP_PREFIX", "10.88")
 	if _, _, _, err := prepare(cfg, io.Discard); err == nil {
 		t.Fatal("bad MAILBAA_IP_PREFIX accepted")
