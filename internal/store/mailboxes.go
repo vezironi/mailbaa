@@ -242,3 +242,29 @@ func (s *Store) DeleteMailbox(id int64) error {
 	}
 	return tx.Commit()
 }
+
+// MailboxStat is a domain's mailbox count and the sum of their quotas.
+type MailboxStat struct {
+	Count int64
+	Quota int64
+}
+
+// MailboxStats returns per-domain mailbox counts and quota sums; domains
+// without mailboxes are absent (the zero value).
+func (s *Store) MailboxStats() (map[int64]MailboxStat, error) {
+	rows, err := s.DB.Query(`SELECT domain_id, count(*), COALESCE(SUM(quota),0) FROM mailboxes GROUP BY domain_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]MailboxStat{}
+	for rows.Next() {
+		var id int64
+		var st MailboxStat
+		if err := rows.Scan(&id, &st.Count, &st.Quota); err != nil {
+			return nil, err
+		}
+		out[id] = st
+	}
+	return out, rows.Err()
+}

@@ -270,3 +270,47 @@ func deleteByID(db *sql.DB, q string, id int64) error {
 	}
 	return nil
 }
+
+// GetAlias returns an alias by id or ErrNotFound.
+func (s *Store) GetAlias(id int64) (Alias, error) {
+	var a Alias
+	var gotos string
+	var active int
+	err := s.DB.QueryRow(`SELECT id, domain_id, source, goto, active FROM aliases WHERE id=?`, id).
+		Scan(&a.ID, &a.DomainID, &a.Source, &gotos, &active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Alias{}, ErrNotFound
+	}
+	if err != nil {
+		return Alias{}, err
+	}
+	a.Goto = strings.Split(gotos, ",")
+	a.Active = active != 0
+	return a, nil
+}
+
+// GetDomainAlias returns a domain alias by id or ErrNotFound.
+func (s *Store) GetDomainAlias(id int64) (DomainAlias, error) {
+	var da DomainAlias
+	var active int
+	err := s.DB.QueryRow(`SELECT id, target_domain_id, alias_name, active FROM domain_aliases WHERE id=?`, id).
+		Scan(&da.ID, &da.TargetDomainID, &da.Name, &active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DomainAlias{}, ErrNotFound
+	}
+	if err != nil {
+		return DomainAlias{}, err
+	}
+	da.Active = active != 0
+	da.DisplayName = unicodeName(da.Name)
+	return da, nil
+}
+
+// unicodeName converts a punycode domain to Unicode for display, falling
+// back to the input.
+func unicodeName(ascii string) string {
+	if u, err := idna.Lookup.ToUnicode(ascii); err == nil {
+		return u
+	}
+	return ascii
+}
