@@ -173,8 +173,10 @@ func prepare(cfg serveConfig) (http.Handler, func(), error) {
 
 // newHTTPRedirectHandler serves the plain-HTTP port: ACME HTTP-01 challenges
 // go to challenge (when non-nil), everything else is redirected with 308 to
-// HTTPS on the configured hostname. The request's Host header is never
-// reflected into the redirect.
+// HTTPS on the configured hostname. Neither the Host header nor the
+// request-target's authority part is reflected into the redirect: only the
+// path (defaulting to "/") and query are kept, so opaque targets such as
+// "http:@evil.com/x" cannot change the destination host.
 func newHTTPRedirectHandler(hostname string, challenge http.Handler) http.Handler {
 	hostname = strings.TrimSpace(hostname)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +184,15 @@ func newHTTPRedirectHandler(hostname string, challenge http.Handler) http.Handle
 			challenge.ServeHTTP(w, r)
 			return
 		}
-		http.Redirect(w, r, "https://"+hostname+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		path := r.URL.EscapedPath()
+		if r.URL.Opaque != "" || !strings.HasPrefix(path, "/") {
+			path = "/"
+		}
+		target := "https://" + hostname + path
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 	})
 }
 

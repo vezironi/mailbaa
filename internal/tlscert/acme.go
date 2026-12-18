@@ -28,6 +28,7 @@ import (
 const (
 	challengePrefix = "/.well-known/acme-challenge/"
 	renewInterval   = 12 * time.Hour
+	retryInterval   = time.Hour
 )
 
 // Manager obtains and renews the certificate for Hostname via ACME HTTP-01.
@@ -98,35 +99,47 @@ func (p httpProvider) CleanUp(_, token, _ string) error {
 	return nil
 }
 
-// Run checks the certificate at start and every 12 hours, obtaining a new
-// one when NeedsRenewal says so. Failures are logged and leave the existing
-// files untouched. Run returns when ctx is cancelled.
+// Run checks the certificate at start and every 12 hours (1 hour after a
+// failed attempt). Each check first repairs the self-signed fallback if
+// needed (EnsureSelfSigned), then obtains a new certificate when
+// NeedsRenewal says so. Failures are logged and leave the existing files
+// untouched. Run returns when ctx is cancelled.
 func (m *Manager) Run(ctx context.Context) {
-	t := time.NewTicker(renewInterval)
-	defer t.Stop()
 	for {
-		m.checkOnce(ctx)
+		wait := renewInterval
+		if !m.checkOnce(ctx) {
+			wait = retryInterval
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 		}
 	}
 }
 
-func (m *Manager) checkOnce(ctx context.Context) {
+// checkOnce reports false when an ACME attempt was needed and failed.
+func (m *Manager) checkOnce(ctx context.Context) bool {
+	if created, err := EnsureSelfSigned(m.Dir, m.Hostname, time.Now()); err != nil {
+		m.logf("tls: self-signed fallback for %s failed: %v", m.Hostname, err)
+	} else if created {
+		m.logf("tls: wrote self-signed fallback certificate for %s", m.Hostname)
+	}
 	certPEM, err := os.ReadFile(filepath.Join(m.Dir, FullchainFile))
 	if err == nil {
 		need, nerr := NeedsRenewal(certPEM, time.Now())
 		if nerr == nil && !need {
-			return
+			return true
 		}
 	}
 	if err := m.ObtainHTTP01(ctx); err != nil {
-		m.logf("acme: obtaining certificate for %s failed: %v", m.Hostname, err)
-		return
+		m.logf("acme: obtaining certificate for %s failed (retry in %v): %v", m.Hostname, retryInterval, err)
+		return false
 	}
 	m.logf("acme: certificate for %s obtained", m.Hostname)
+	return true
 }
 
 // ObtainHTTP01 registers (or reuses) the ACME account and obtains a

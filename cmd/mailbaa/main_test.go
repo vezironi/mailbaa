@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"net/http"
 	"net/http/httptest"
@@ -134,6 +135,23 @@ func TestHTTPRedirectHandler(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if gotPath != "/.well-known/acme-challenge/tok123" || rec.Code != http.StatusOK || rec.Body.String() != "keyauth" {
 		t.Fatalf("challenge not routed: path=%q code=%d body=%q", gotPath, rec.Code, rec.Body.String())
+	}
+
+	// Opaque request-targets must not be able to change the redirect host.
+	for raw, want := range map[string]string{
+		"GET http:@evil.com/x HTTP/1.1\r\nHost: evil.com\r\n\r\n":   "https://mail.example.com/",
+		"GET http:.evil.com/x HTTP/1.1\r\nHost: evil.com\r\n\r\n":   "https://mail.example.com/",
+		"GET http:@evil.com?q=1 HTTP/1.1\r\nHost: evil.com\r\n\r\n": "https://mail.example.com/?q=1",
+	} {
+		req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
+		if err != nil {
+			t.Fatalf("%q: %v", raw, err)
+		}
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if loc := rec.Header().Get("Location"); rec.Code != http.StatusPermanentRedirect || loc != want {
+			t.Errorf("%q: got %d %q, want 308 %q", raw, rec.Code, loc, want)
+		}
 	}
 
 	// No challenge handler (ACME disabled): challenge path is redirected too.

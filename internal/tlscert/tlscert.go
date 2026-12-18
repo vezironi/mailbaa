@@ -31,14 +31,16 @@ const (
 	renewBefore        = 30 * 24 * time.Hour
 )
 
-// EnsureSelfSigned writes an ECDSA P-256 self-signed certificate for hostname
-// (valid 90 days) into dir unless dir already contains fullchain.pem, in which
-// case nothing is touched and created is false.
+// EnsureSelfSigned makes sure dir holds a usable certificate pair. It writes
+// an ECDSA P-256 self-signed certificate for hostname (valid 90 days) when
+// the pair is missing, unreadable or mismatched (e.g. a crash between the
+// two renames), or when the existing certificate is self-signed and within
+// 30 days of expiry (or past it). A valid CA-issued pair is never touched:
+// renewing it is the ACME manager's job. created reports whether files were
+// written.
 func EnsureSelfSigned(dir, hostname string, now time.Time) (created bool, err error) {
-	if _, err := os.Stat(filepath.Join(dir, FullchainFile)); err == nil {
+	if pairUsable(dir, now) {
 		return false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
 	}
 	certPEM, keyPEM, err := selfSigned(hostname, now)
 	if err != nil {
@@ -48,6 +50,23 @@ func EnsureSelfSigned(dir, hostname string, now time.Time) (created bool, err er
 		return false, err
 	}
 	return true, nil
+}
+
+// pairUsable reports whether dir holds a matching pair that EnsureSelfSigned
+// should leave alone.
+func pairUsable(dir string, now time.Time) bool {
+	c, err := tls.LoadX509KeyPair(filepath.Join(dir, FullchainFile), filepath.Join(dir, PrivkeyFile))
+	if err != nil || len(c.Certificate) == 0 {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(c.Certificate[0])
+	if err != nil {
+		return false
+	}
+	if isSelfSigned(leaf) && leaf.NotAfter.Sub(now) < renewBefore {
+		return false
+	}
+	return true
 }
 
 func selfSigned(hostname string, now time.Time) (certPEM, keyPEM []byte, err error) {

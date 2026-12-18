@@ -97,6 +97,82 @@ func TestEnsureSelfSignedKeepsExisting(t *testing.T) {
 	}
 }
 
+func TestEnsureSelfSignedRegeneratesMismatchedPair(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := EnsureSelfSigned(dir, "mail.example.com", testNow); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash between the two renames: a new key next to the old cert.
+	_, otherKey := selfSignedPEM(t, "mail.example.com")
+	if err := os.WriteFile(filepath.Join(dir, "privkey.pem"), otherKey, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("mismatched pair not regenerated")
+	}
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")); err != nil {
+		t.Fatalf("pair still broken: %v", err)
+	}
+}
+
+func TestEnsureSelfSignedRegeneratesMissingKey(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := EnsureSelfSigned(dir, "mail.example.com", testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "privkey.pem")); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
+	if err != nil || !created {
+		t.Fatalf("got (%v, %v), want (true, nil)", created, err)
+	}
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")); err != nil {
+		t.Fatalf("pair still broken: %v", err)
+	}
+}
+
+func TestEnsureSelfSignedRegeneratesExpiringSelfSigned(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := EnsureSelfSigned(dir, "mail.example.com", testNow); err != nil {
+		t.Fatal(err)
+	}
+	later := testNow.Add(70 * 24 * time.Hour) // 20 days left
+	created, err := EnsureSelfSigned(dir, "mail.example.com", later)
+	if err != nil || !created {
+		t.Fatalf("got (%v, %v), want (true, nil)", created, err)
+	}
+	certPEM, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if got := parseLeaf(t, certPEM).NotAfter; got.Sub(later) < 89*24*time.Hour {
+		t.Errorf("NotAfter %v not ~90 days after %v", got, later)
+	}
+	// Expired fallback is replaced too.
+	expired := later.Add(200 * 24 * time.Hour)
+	if created, err := EnsureSelfSigned(dir, "mail.example.com", expired); err != nil || !created {
+		t.Fatalf("expired: got (%v, %v), want (true, nil)", created, err)
+	}
+}
+
+func TestEnsureSelfSignedKeepsCAIssued(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := caSignedPair(t, testNow.Add(20*24*time.Hour))
+	if err := WritePair(dir, certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
+	if err != nil || created {
+		t.Fatalf("got (%v, %v), want (false, nil): CA-issued pair is ACME's job", created, err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(certPEM) {
+		t.Error("CA-issued cert was replaced")
+	}
+}
+
 func TestNeedsRenewalSelfSigned(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := EnsureSelfSigned(dir, "mail.example.com", testNow); err != nil {
@@ -246,6 +322,13 @@ func selfSignedPEM(t *testing.T, host string) (certPEM, keyPEM []byte) {
 // leaf expires at notAfter.
 func caSignedPEM(t *testing.T, notAfter time.Time) []byte {
 	t.Helper()
+	certPEM, _ := caSignedPair(t, notAfter)
+	return certPEM
+}
+
+// caSignedPair is caSignedPEM plus the leaf's private key.
+func caSignedPair(t *testing.T, notAfter time.Time) (certPEM, keyPEM []byte) {
+	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -280,5 +363,10 @@ func caSignedPEM(t *testing.T, notAfter time.Time) []byte {
 		t.Fatal(err)
 	}
 	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
-	return append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})...)
+	out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})...)
+	kder, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder})
 }
