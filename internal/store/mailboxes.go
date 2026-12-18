@@ -173,16 +173,16 @@ func (s *Store) ListMailboxes(domainID int64) ([]Mailbox, error) {
 	return out, rows.Err()
 }
 
-// UpdateMailbox changes display name, quota (0 = domain default) and active,
-// re-checking the domain quota limits.
+// UpdateMailbox changes display name, quota (0 = domain default) and active.
+// The domain quota limits are re-checked only when the quota grows.
 func (s *Store) UpdateMailbox(m Mailbox) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var domainID int64
-	if err := tx.QueryRow(`SELECT domain_id FROM mailboxes WHERE id=?`, m.ID).Scan(&domainID); err != nil {
+	var domainID, oldQuota int64
+	if err := tx.QueryRow(`SELECT domain_id, quota FROM mailboxes WHERE id=?`, m.ID).Scan(&domainID, &oldQuota); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -195,8 +195,13 @@ func (s *Store) UpdateMailbox(m Mailbox) error {
 	if m.Quota <= 0 {
 		m.Quota = d.DefaultQuota
 	}
-	if err := checkQuota(tx, d, m.Quota, m.ID); err != nil {
-		return err
+	// Only a quota increase is checked: if a super admin lowered the domain
+	// limits below current usage, deactivating, renaming or shrinking a
+	// mailbox must still work.
+	if m.Quota > oldQuota {
+		if err := checkQuota(tx, d, m.Quota, m.ID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE mailboxes SET display_name=?, quota=?, active=? WHERE id=?`,
 		m.DisplayName, m.Quota, b2i(m.Active), m.ID); err != nil {

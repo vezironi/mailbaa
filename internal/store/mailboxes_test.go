@@ -187,3 +187,64 @@ func TestParseAddress(t *testing.T) {
 		}
 	}
 }
+
+// Lowering the domain limits below current usage must not block unrelated
+// mailbox edits (deactivation, display name) that keep the quota unchanged.
+func TestUpdateMailboxAfterLimitsLowered(t *testing.T) {
+	s := newTestStore(t)
+	d := mkDomain(t, s, Domain{})
+	a, err := s.CreateMailbox(d.ID, "a", "password123", "", 2*gib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMailbox(d.ID, "b", "password123", "", 2*gib); err != nil {
+		t.Fatal(err)
+	}
+	d.MaxTotalQuota, d.MaxMailboxQuota = 3*gib, gib
+	if err := s.UpdateDomain(d); err != nil {
+		t.Fatal(err)
+	}
+	a.Active = false
+	if err := s.UpdateMailbox(a); err != nil {
+		t.Fatalf("deactivate: %v", err)
+	}
+	a.DisplayName = "Renamed"
+	if err := s.UpdateMailbox(a); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	g, err := s.GetMailbox(a.ID)
+	if err != nil || g.Active || g.DisplayName != "Renamed" || g.Quota != 2*gib {
+		t.Fatalf("%+v %v", g, err)
+	}
+	// Lowering the quota is always allowed.
+	a.Quota = gib
+	if err := s.UpdateMailbox(a); err != nil {
+		t.Fatalf("lower quota: %v", err)
+	}
+	// Raising it beyond the limits is still rejected.
+	a.Quota = 2 * gib
+	if err := s.UpdateMailbox(a); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("raise: %v", err)
+	}
+}
+
+// The mailbox being updated is excluded from the total-quota sum.
+func TestUpdateMailboxTotalQuotaExcludesSelf(t *testing.T) {
+	s := newTestStore(t)
+	d := mkDomain(t, s, Domain{MaxTotalQuota: 3 * gib})
+	a, err := s.CreateMailbox(d.ID, "a", "password123", "", gib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMailbox(d.ID, "b", "password123", "", gib); err != nil {
+		t.Fatal(err)
+	}
+	a.Quota = 2 * gib
+	if err := s.UpdateMailbox(a); err != nil {
+		t.Fatalf("raise to 2 GiB: %v", err)
+	}
+	a.Quota = 3 * gib
+	if err := s.UpdateMailbox(a); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("raise to 3 GiB: %v", err)
+	}
+}
