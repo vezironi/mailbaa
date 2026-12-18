@@ -1,0 +1,14 @@
+:root { --fg: #1d2329; --muted: #5b6670; --line: #d6dbe0; --accent: #1f5f8b; --err: #a4262c; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: #f7f8f9; }
+.top { display: flex; align-items: center; gap: 1rem; padding: .75rem 1.5rem; background: #fff; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 600; color: var(--fg); text-decoration: none; margin-right: auto; }
+.who { color: var(--muted); }
+main { max-width: 64rem; margin: 2rem auto; padding: 0 1.5rem; }
+form.inline { display: inline; }
+.login { max-width: 22rem; margin: 4rem auto; }
+.login form { display: grid; gap: .5rem; }
+input { padding: .5rem; border: 1px solid var(--line); border-radius: 4px; font: inherit; }
+button { padding: .5rem .9rem; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.error { color: var(--err); }

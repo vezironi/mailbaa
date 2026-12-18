@@ -1,0 +1,16 @@
+{
+  "app.name": "mailbaa",
+  "login.title": "Giriş",
+  "login.username": "Kullanıcı adı",
+  "login.password": "Şifre",
+  "login.submit": "Giriş yap",
+  "login.error": "Kullanıcı adı veya şifre hatalı.",
+  "layout.signed_in_as": "%s olarak giriş yapıldı",
+  "layout.logout": "Çıkış",
+  "home.title": "Panel",
+  "home.welcome": "mailbaa yönetim paneline hoş geldiniz.",
+  "error.forbidden": "Bu işlem için yetkiniz yok veya oturum doğrulaması başarısız.",
+  "error.not_found": "Sayfa bulunamadı.",
+  "error.rate_limited": "Çok fazla başarısız giriş denemesi. Lütfen daha sonra tekrar deneyin.",
+  "error.internal": "Beklenmeyen bir hata oluştu."
+}

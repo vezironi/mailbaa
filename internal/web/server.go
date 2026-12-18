@@ -1,0 +1,162 @@
+// Package web is the admin panel HTTP layer: sessions, CSRF, templates and
+// handlers. Feature handlers live in handlers_*.go files and register their
+// routes in (*Server).routes.
+package web
+
+import (
+	"bytes"
+	"database/sql"
+	"embed"
+	"html/template"
+	"io/fs"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"mailbaa/internal/authz"
+	"mailbaa/internal/i18n"
+	"mailbaa/internal/store"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+// Config configures the panel.
+type Config struct {
+	DB            *sql.DB
+	DKIMDir       string
+	SecureCookies bool
+	Now           func() time.Time // defaults to time.Now
+}
+
+// Server is the panel HTTP handler.
+type Server struct {
+	cfg     Config
+	store   *store.Store
+	now     func() time.Time
+	root    *http.ServeMux // public routes; everything else falls through to app
+	app     *http.ServeMux // routes that require a session (and CSRF on unsafe methods)
+	tmpl    map[string]*template.Template
+	limiter *loginLimiter
+}
+
+// New builds the panel handler. It panics if the embedded templates are
+// invalid (a build-time defect, not a runtime condition).
+func New(cfg Config) http.Handler {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	s := &Server{
+		cfg:     cfg,
+		store:   store.New(cfg.DB),
+		now:     cfg.Now,
+		root:    http.NewServeMux(),
+		app:     http.NewServeMux(),
+		limiter: newLoginLimiter(10, 15*time.Minute),
+	}
+	s.tmpl = mustParseTemplates()
+	s.routes()
+	return s
+}
+
+// routes registers every route. Public routes go on s.root; authenticated
+// ones on s.app (session + CSRF are enforced by the wrapper for all of them).
+func (s *Server) routes() {
+	static, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		panic(err)
+	}
+	s.root.HandleFunc("GET /login", s.handleLoginForm)
+	s.root.HandleFunc("POST /login", s.handleLogin)
+	s.root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	s.root.Handle("/", s.withSession(s.requireCSRF(s.app)))
+
+	s.app.HandleFunc("GET /{$}", s.handleHome)
+	s.app.HandleFunc("POST /logout", s.handleLogout)
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
+	s.root.ServeHTTP(w, r)
+}
+
+func mustParseTemplates() map[string]*template.Template {
+	funcs := template.FuncMap{"t": i18n.T}
+	pages, err := fs.Glob(templateFS, "templates/*.html")
+	if err != nil {
+		panic(err)
+	}
+	out := map[string]*template.Template{}
+	for _, p := range pages {
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "templates/"), ".html")
+		if name == "layout" {
+			continue
+		}
+		t := template.Must(template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", p))
+		out[name] = t
+	}
+	return out
+}
+
+// pageData is the value every template receives. Handler-specific data is
+// in .Data; templates translate with {{t .Lang "key"}}.
+type pageData struct {
+	Lang      string
+	CSRF      string
+	LoggedIn  bool
+	Username  string
+	Principal authz.Principal
+	Data      any
+}
+
+// langFrom returns the UI language for the request (only "tr" for now).
+func langFrom(r *http.Request) string { return i18n.Default }
+
+// render executes templates/<name>.html inside the layout with status.
+// Lang, CSRF token and the session's principal are injected automatically.
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+	t, ok := s.tmpl[name]
+	if !ok {
+		log.Printf("web: unknown template %q", name)
+		s.httpError(w, r, http.StatusInternalServerError, "error.internal")
+		return
+	}
+	pd := pageData{Lang: langFrom(r), CSRF: csrfToken(r), Data: data}
+	if sc := sessionFrom(r); sc != nil {
+		pd.LoggedIn = true
+		pd.Username = sc.admin.Username
+		pd.Principal = sc.principal
+	}
+	var buf bytes.Buffer
+	if err := t.ExecuteTemplate(&buf, "layout", pd); err != nil {
+		log.Printf("web: render %s: %v", name, err)
+		s.httpError(w, r, http.StatusInternalServerError, "error.internal")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	w.Write(buf.Bytes())
+}
+
+// httpError writes a translated plain-text error.
+func (s *Server) httpError(w http.ResponseWriter, r *http.Request, status int, key string) {
+	http.Error(w, i18n.T(langFrom(r), key), status)
+}
+
+// serverError logs err and responds 500.
+func (s *Server) serverError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("web: %s %s: %v", r.Method, r.URL.Path, err)
+	s.httpError(w, r, http.StatusInternalServerError, "error.internal")
+}
+
+func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, "home", nil)
+}

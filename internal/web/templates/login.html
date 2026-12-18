@@ -1,0 +1,15 @@
+{{define "title"}}{{t .Lang "login.title"}}{{end}}
+{{define "content"}}
+<section class="login">
+  <h1>{{t .Lang "login.title"}}</h1>
+  {{if .Data.Error}}<p class="error" role="alert">{{t .Lang "login.error"}}</p>{{end}}
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="username">{{t .Lang "login.username"}}</label>
+    <input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" required autofocus>
+    <label for="password">{{t .Lang "login.password"}}</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">{{t .Lang "login.submit"}}</button>
+  </form>
+</section>
+{{end}}
