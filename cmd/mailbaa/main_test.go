@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -81,7 +83,7 @@ func TestCLICreateDomainAdminWithDomains(t *testing.T) {
 
 func TestPrepareServe(t *testing.T) {
 	dir := t.TempDir()
-	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), DKIMDir: filepath.Join(dir, "dkim"), Hostname: "mail.example.com"}
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
 	h, closeFn, err := prepare(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +100,47 @@ func TestPrepareServe(t *testing.T) {
 	if _, err := os.Stat(cfg.DKIMDir); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"fullchain.pem", "privkey.pem"} {
+		if _, err := os.Stat(filepath.Join(cfg.CertsDir, name)); err != nil {
+			t.Fatalf("self-signed %s not created: %v", name, err)
+		}
+	}
 	if _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, DKIMDir: cfg.DKIMDir}); err == nil {
 		t.Fatal("empty hostname accepted")
+	}
+}
+
+func TestHTTPRedirectHandler(t *testing.T) {
+	var gotPath string
+	challenge := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Write([]byte("keyauth"))
+	})
+	h := newHTTPRedirectHandler("mail.example.com", challenge)
+
+	req := httptest.NewRequest(http.MethodGet, "http://evil.com/path?x=1", nil)
+	req.Host = "evil.com"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPermanentRedirect {
+		t.Fatalf("status = %d, want 308", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "https://mail.example.com/path?x=1" {
+		t.Fatalf("Location = %q", loc)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/.well-known/acme-challenge/tok123", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if gotPath != "/.well-known/acme-challenge/tok123" || rec.Code != http.StatusOK || rec.Body.String() != "keyauth" {
+		t.Fatalf("challenge not routed: path=%q code=%d body=%q", gotPath, rec.Code, rec.Body.String())
+	}
+
+	// No challenge handler (ACME disabled): challenge path is redirected too.
+	h = newHTTPRedirectHandler("mail.example.com", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/acme-challenge/tok123", nil))
+	if rec.Code != http.StatusPermanentRedirect {
+		t.Fatalf("nil challenge: status = %d, want 308", rec.Code)
 	}
 }

@@ -1,0 +1,219 @@
+package tlscert
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-acme/lego/v4/certcrypto"
+	"github.com/go-acme/lego/v4/certificate"
+	"github.com/go-acme/lego/v4/lego"
+	"github.com/go-acme/lego/v4/registration"
+)
+
+const (
+	challengePrefix = "/.well-known/acme-challenge/"
+	renewInterval   = 12 * time.Hour
+)
+
+// Manager obtains and renews the certificate for Hostname via ACME HTTP-01.
+// Challenges are answered by ChallengeHandler, which the caller mounts on
+// its own :80 server; lego never binds a port itself.
+type Manager struct {
+	Dir      string // certificate directory (fullchain.pem, privkey.pem, acme/)
+	Hostname string
+	Email    string // optional ACME account contact
+	Staging  bool   // use the Let's Encrypt staging directory
+
+	// Logf reports renewal outcomes; defaults to log.Printf.
+	Logf func(format string, args ...any)
+
+	mu     sync.Mutex
+	tokens map[string]string // token -> key authorization
+}
+
+func (m *Manager) logf(format string, args ...any) {
+	if m.Logf != nil {
+		m.Logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
+// ChallengeHandler answers GET /.well-known/acme-challenge/<token> with the
+// key authorization of a pending challenge, 404 otherwise.
+func (m *Manager) ChallengeHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.URL.Path, challengePrefix)
+		if !ok || token == "" {
+			http.NotFound(w, r)
+			return
+		}
+		m.mu.Lock()
+		keyAuth, found := m.tokens[token]
+		m.mu.Unlock()
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.Write([]byte(keyAuth))
+	})
+}
+
+// httpProvider implements lego's challenge.Provider on the Manager's
+// in-memory token map.
+type httpProvider struct{ m *Manager }
+
+func (m *Manager) provider() httpProvider { return httpProvider{m} }
+
+func (p httpProvider) Present(_, token, keyAuth string) error {
+	p.m.mu.Lock()
+	defer p.m.mu.Unlock()
+	if p.m.tokens == nil {
+		p.m.tokens = make(map[string]string)
+	}
+	p.m.tokens[token] = keyAuth
+	return nil
+}
+
+func (p httpProvider) CleanUp(_, token, _ string) error {
+	p.m.mu.Lock()
+	defer p.m.mu.Unlock()
+	delete(p.m.tokens, token)
+	return nil
+}
+
+// Run checks the certificate at start and every 12 hours, obtaining a new
+// one when NeedsRenewal says so. Failures are logged and leave the existing
+// files untouched. Run returns when ctx is cancelled.
+func (m *Manager) Run(ctx context.Context) {
+	t := time.NewTicker(renewInterval)
+	defer t.Stop()
+	for {
+		m.checkOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (m *Manager) checkOnce(ctx context.Context) {
+	certPEM, err := os.ReadFile(filepath.Join(m.Dir, FullchainFile))
+	if err == nil {
+		need, nerr := NeedsRenewal(certPEM, time.Now())
+		if nerr == nil && !need {
+			return
+		}
+	}
+	if err := m.ObtainHTTP01(ctx); err != nil {
+		m.logf("acme: obtaining certificate for %s failed: %v", m.Hostname, err)
+		return
+	}
+	m.logf("acme: certificate for %s obtained", m.Hostname)
+}
+
+// ObtainHTTP01 registers (or reuses) the ACME account and obtains a
+// certificate for Hostname, writing it with WritePair. lego's calls are not
+// context-aware; ctx is only checked before starting.
+func (m *Manager) ObtainHTTP01(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key, err := m.accountKey()
+	if err != nil {
+		return err
+	}
+	user := &acmeUser{email: m.Email, key: key}
+	cfg := lego.NewConfig(user)
+	if m.Staging {
+		cfg.CADirURL = lego.LEDirectoryStaging
+	}
+	cfg.Certificate.KeyType = certcrypto.EC256
+	client, err := lego.NewClient(cfg)
+	if err != nil {
+		return err
+	}
+	if err := client.Challenge.SetHTTP01Provider(m.provider()); err != nil {
+		return err
+	}
+	// The account key is persistent, so the account registered on the first
+	// run is looked up again instead of creating a new one.
+	reg, err := client.Registration.ResolveAccountByKey()
+	if err != nil {
+		reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		if err != nil {
+			return fmt.Errorf("acme registration: %w", err)
+		}
+	}
+	user.reg = reg
+	res, err := client.Certificate.Obtain(certificate.ObtainRequest{
+		Domains: []string{m.Hostname},
+		Bundle:  true,
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := tls.X509KeyPair(res.Certificate, res.PrivateKey); err != nil {
+		return fmt.Errorf("acme returned an unusable pair: %w", err)
+	}
+	return WritePair(m.Dir, res.Certificate, res.PrivateKey)
+}
+
+// accountKey loads <Dir>/acme/account.key, creating it (0600) if missing.
+func (m *Manager) accountKey() (crypto.PrivateKey, error) {
+	dir := filepath.Join(m.Dir, "acme")
+	path := filepath.Join(dir, "account.key")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return nil, errors.New("acme: account.key is not PEM")
+		}
+		return x509.ParseECPrivateKey(block.Bytes)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeAtomic(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+type acmeUser struct {
+	email string
+	key   crypto.PrivateKey
+	reg   *registration.Resource
+}
+
+func (u *acmeUser) GetEmail() string                        { return u.email }
+func (u *acmeUser) GetRegistration() *registration.Resource { return u.reg }
+func (u *acmeUser) GetPrivateKey() crypto.PrivateKey        { return u.key }

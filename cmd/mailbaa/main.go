@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,6 +20,7 @@ import (
 	"mailbaa/internal/db"
 	"mailbaa/internal/dkim"
 	"mailbaa/internal/store"
+	"mailbaa/internal/tlscert"
 	"mailbaa/internal/web"
 )
 
@@ -126,16 +129,25 @@ type serveConfig struct {
 	DBPath, DKIMDir, CertsDir string
 	HTTPAddr, HTTPSAddr       string
 	Hostname                  string
+	ACME, ACMEStaging         bool
+	ACMEEmail                 string
 }
 
-// prepare runs migrations, records the hostname, writes the DKIM files and
-// builds the panel handler. The returned func releases the database.
+// prepare runs migrations, records the hostname, writes the DKIM files,
+// ensures a (self-signed fallback) certificate exists and builds the panel
+// handler. The returned func releases the database.
 func prepare(cfg serveConfig) (http.Handler, func(), error) {
 	if strings.TrimSpace(cfg.Hostname) == "" {
 		return nil, nil, errors.New("-hostname is required")
 	}
+	if strings.TrimSpace(cfg.CertsDir) == "" {
+		return nil, nil, errors.New("-certs-dir is required")
+	}
 	if err := os.MkdirAll(cfg.DKIMDir, 0o750); err != nil {
 		return nil, nil, err
+	}
+	if _, err := tlscert.EnsureSelfSigned(cfg.CertsDir, strings.TrimSpace(cfg.Hostname), time.Now()); err != nil {
+		return nil, nil, fmt.Errorf("self-signed certificate: %w", err)
 	}
 	d, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -155,8 +167,33 @@ func prepare(cfg serveConfig) (http.Handler, func(), error) {
 	if err := dkim.WriteFiles(cfg.DKIMDir, st); err != nil {
 		return fail(err)
 	}
-	h := web.New(web.Config{DB: d, DKIMDir: cfg.DKIMDir})
+	h := web.New(web.Config{DB: d, DKIMDir: cfg.DKIMDir, SecureCookies: true})
 	return h, func() { d.Close() }, nil
+}
+
+// newHTTPRedirectHandler serves the plain-HTTP port: ACME HTTP-01 challenges
+// go to challenge (when non-nil), everything else is redirected with 308 to
+// HTTPS on the configured hostname. The request's Host header is never
+// reflected into the redirect.
+func newHTTPRedirectHandler(hostname string, challenge http.Handler) http.Handler {
+	hostname = strings.TrimSpace(hostname)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if challenge != nil && strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+			challenge.ServeHTTP(w, r)
+			return
+		}
+		http.Redirect(w, r, "https://"+hostname+r.URL.RequestURI(), http.StatusPermanentRedirect)
+	})
+}
+
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
 
 func runServe(args []string, stdout io.Writer) int {
@@ -165,10 +202,13 @@ func runServe(args []string, stdout io.Writer) int {
 	var cfg serveConfig
 	fs.StringVar(&cfg.DBPath, "db", "/data/db/mailbaa.db", "database path")
 	fs.StringVar(&cfg.DKIMDir, "dkim-dir", "/data/dkim", "DKIM key directory")
-	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (TLS wiring comes later)")
-	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address")
-	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (TLS wiring comes later)")
+	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
+	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
+	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel)")
 	fs.StringVar(&cfg.Hostname, "hostname", "", "mail server hostname (required)")
+	fs.BoolVar(&cfg.ACME, "acme", true, "obtain and renew a Let's Encrypt certificate via HTTP-01")
+	fs.StringVar(&cfg.ACMEEmail, "acme-email", "", "ACME account contact email (optional)")
+	fs.BoolVar(&cfg.ACMEStaging, "acme-staging", false, "use the Let's Encrypt staging directory")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -178,30 +218,67 @@ func runServe(args []string, stdout io.Writer) int {
 		return 1
 	}
 	defer closeDB()
-	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           h,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
+	hostname := strings.TrimSpace(cfg.Hostname)
+
+	var mgr *tlscert.Manager
+	var challenge http.Handler
+	if cfg.ACME {
+		mgr = &tlscert.Manager{
+			Dir: cfg.CertsDir, Hostname: hostname, Email: cfg.ACMEEmail, Staging: cfg.ACMEStaging,
+			Logf: func(format string, a ...any) { fmt.Fprintf(stdout, format+"\n", a...) },
+		}
+		challenge = mgr.ChallengeHandler()
 	}
+
+	httpSrv := newServer(newHTTPRedirectHandler(hostname, challenge))
+	httpsSrv := newServer(h)
+	httpsSrv.TLSConfig = &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: tlscert.NewCertSource(cfg.CertsDir).GetCertificate,
+	}
+
+	// Bind both ports before serving so bind errors surface immediately and
+	// :80 is reachable before the first ACME order starts.
+	httpLn, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		fmt.Fprintln(stdout, "error:", err)
+		return 1
+	}
+	httpsLn, err := net.Listen("tcp", cfg.HTTPSAddr)
+	if err != nil {
+		httpLn.Close()
+		fmt.Fprintln(stdout, "error:", err)
+		return 1
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	fmt.Fprintf(stdout, "panel listening on %s\n", cfg.HTTPAddr)
+	errc := make(chan error, 2)
+	go func() { errc <- httpSrv.Serve(httpLn) }()
+	go func() { errc <- httpsSrv.ServeTLS(httpsLn, "", "") }()
+	fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
+	if mgr != nil {
+		go mgr.Run(ctx)
+	}
+
+	code := 0
 	select {
 	case err := <-errc:
 		fmt.Fprintln(stdout, "error:", err)
-		return 1
+		code = 1
 	case <-ctx.Done():
 	}
+	stop() // also stops the ACME renewal loop
 	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil {
-		fmt.Fprintln(stdout, "error: shutdown:", err)
-		return 1
+	shutErr := make(chan error, 2)
+	go func() { shutErr <- httpSrv.Shutdown(shutCtx) }()
+	go func() { shutErr <- httpsSrv.Shutdown(shutCtx) }()
+	for range 2 {
+		if err := <-shutErr; err != nil {
+			fmt.Fprintln(stdout, "error: shutdown:", err)
+			code = 1
+		}
 	}
-	return 0
+	return code
 }
