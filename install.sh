@@ -8,7 +8,8 @@
 # (mode 0600, kept when it already exists); free ports 25/80/443 (when 80
 # or 443 is taken by a web server, proxy mode is offered: the panel then
 # sits behind it on 127.0.0.1:8080 and an nginx example is printed);
-# outbound port 25 test (warning only); docker compose up -d --build; panel
+# outbound port 25 test (warning only); memory/swap hint; images built one
+# at a time, then docker compose up -d; panel
 # health; the first super admin; the panel address and next steps.
 # Root is needed for installing Docker and, usually, for using it.
 set -eu
@@ -251,8 +252,28 @@ case "$out25" in
 esac
 
 # --- 5. Start ------------------------------------------------------------------
-info "Konteynerler derleniyor ve başlatılıyor (ilk seferde birkaç dakika sürebilir)..."
-docker compose up -d --build
+# The first build (Go, Debian packages) needs more memory than a 1 GB VPS
+# has without swap.
+mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || true)
+swap_kb=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || true)
+if [ -n "$mem_kb" ] && [ "$mem_kb" -lt 1572864 ] && [ "${swap_kb:-0}" -eq 0 ]; then
+	warn "bu sunucuda $((mem_kb / 1024)) MiB RAM var ve swap yok; ilk derleme bellek yetmediği için yarıda kalabilir. Önce swap açın, örneğin:"
+	info "  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile"
+	info "  echo '/swapfile none swap sw 0 0' >> /etc/fstab"
+	if ! yes_no "Swap olmadan devam edilsin mi?"; then
+		info "Çıkılıyor; swap açtıktan sonra install.sh'i yeniden çalıştırın (.env korunur)."
+		exit 0
+	fi
+fi
+
+info "Konteyner imajları tek tek derleniyor (ilk seferde birkaç dakika sürebilir)..."
+# One image at a time: parallel builds run a small VPS out of memory.
+for svc in $(docker compose config --services); do
+	info "İmaj derleniyor: $svc"
+	docker compose build "$svc" || die "$svc imajı derlenemedi (bellek yetmediyse swap açıp yeniden deneyin)"
+done
+info "Konteynerler başlatılıyor..."
+docker compose up -d
 
 info "Panelin hazır olması bekleniyor..."
 i=0

@@ -1204,10 +1204,19 @@ churn() {
 		[ -e "$CHURN_LOG.stop" ] && break
 	done
 }
+# --keep: two stand-in archives older than anything real; keeping every
+# real one plus 2 prunes exactly the oldest stand-in (never a developer's
+# own archives in ./backups).
+mkdir -p backups
+n_real="$(find backups -maxdepth 1 -name 'mailbaa-*.tar.gz' | wc -l | tr -d ' ')"
+OLD1=backups/mailbaa-19990101T000000Z.tar.gz
+OLD2=backups/mailbaa-19990101T000001Z.tar.gz
+printf 'old\n' >"$OLD1"
+printf 'old\n' >"$OLD2"
 churn >"$CHURN_LOG" &
 CHURN_PID=$!
 sleep 3
-bout="$("${MB_CLI[@]}" backup 2>&1)" || { touch "$CHURN_LOG.stop"; wait "$CHURN_PID" || true; fail "scripts/mailbaa backup (during deliveries)" "$bout"; }
+bout="$("${MB_CLI[@]}" backup --keep "$((n_real + 2))" 2>&1)" || { touch "$CHURN_LOG.stop"; wait "$CHURN_PID" || true; fail "scripts/mailbaa backup (during deliveries)" "$bout"; }
 churn_during="$(grep -c '^sent' "$CHURN_LOG" || true)"
 touch "$CHURN_LOG.stop"
 wait "$CHURN_PID" || true
@@ -1215,6 +1224,20 @@ wait "$CHURN_PID" || true
 wait_mail veli@ornek.test "$VELI_PW" "churn-$RUN_ID-1" 60
 BACKUP_FILE="$(sed -n 's/^Yedek hazır: \([^ ]*\) .*/\1/p' <<<"$bout" | tr -d '\r')"
 [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ] || fail "no archive reported" "$bout"
+[ ! -e "$OLD1" ] && [ -f "$OLD2" ] || fail "--keep $((n_real + 2)): want only the oldest stand-in pruned" "$bout"
+grep -qF "Eski yedek silindi: $OLD1" <<<"$bout" || fail "--keep: pruning not reported" "$bout"
+rm -f "$OLD1" "$OLD2"
+if out="$("${MB_CLI[@]}" backup --keep 0 2>&1)"; then fail "backup --keep 0 accepted" "$out"; fi
+# A Plan 2 install (mail DB volume, no mb-backup/mb-agent, older panel) gets
+# the first-upgrade path instead of a failed backup.
+docker volume create "${PROJECT}-p2_mb-db" >/dev/null
+if out="$(sh scripts/mailbaa -p "${PROJECT}-p2" -f docker-compose.yml -f test/e2e/docker-compose.test.yml backup 2>&1)"; then
+	docker volume rm "${PROJECT}-p2_mb-db" >/dev/null
+	fail "backup of a Plan 2 install succeeded" "$out"
+fi
+docker volume rm "${PROJECT}-p2_mb-db" >/dev/null
+grep -qF 'git pull --ff-only' <<<"$out" && grep -qF 'docker compose up -d --build' <<<"$out" ||
+	fail "Plan 2 install: no first-upgrade path" "$out"
 members="$(tar -tzf "$BACKUP_FILE" | LC_ALL=C sort | tr '\n' ' ')"
 [ "$members" = "SHA256SUMS db.tar manifest mb-agent.tar mb-certs.tar mb-dkim.tar mb-panel.tar mb-vmail.tar " ] ||
 	fail "host archive members: $members"
@@ -1265,7 +1288,7 @@ submit_ali "$SUBJ20"
 [ "$SW_RC" -eq 0 ] || fail "submission after restore" "$SW_OUT"
 wait_mail veli@ornek.test "$VELI_PW" "$SUBJ20" 60
 rm -f "$CHURN_LOG" "$CHURN_LOG.stop"
-pass "scheduled archive 600 in panel-only mb-backup; backup with $churn_during deliveries running; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
+pass "scheduled archive 600 in panel-only mb-backup; backup --keep with $churn_during deliveries running (oldest stand-in pruned); Plan 2 install -> first-upgrade path; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
 
 # ---------------------------------------------------------------------------
 # Own compose project; the main stack stays up (step 22 uses it).

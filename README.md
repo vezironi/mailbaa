@@ -11,6 +11,10 @@ Postfix + Dovecot + Rspamd, hepsi Docker Compose ile.
 - Docker ve Docker Compose v2 (yoksa `install.sh` onayınızla kurar)
 - 25 numaralı portun açık olması (bazı sağlayıcılar varsayılan olarak kapatır; destekten açtırın)
 - Sunucu adı için bir DNS A kaydı, örneğin `mail.example.com` → sunucunun IP adresi
+- En az 1 GB RAM. İmajlar sunucuda derlenir; 1 GB RAM'li bir VPS'te ilk derleme
+  için **swap** gerekir (ör. 2 GB). `install.sh` RAM 1,5 GB'tan azsa ve swap
+  yoksa uyarır ve swap açma komutlarını gösterir. İmajlar bellek yetsin diye
+  tek tek derlenir (`install.sh` ve `scripts/mailbaa update`).
 
 ## Hızlı başlangıç
 
@@ -31,7 +35,8 @@ Kurulum betiği:
   bağlanılabildiğini kontrol eder (giden 25 kapalıysa yalnızca uyarır); 80 ya
   da 443 başka bir web sunucusundaysa [proxy modunu](#proxy-modu-nginx-arkasında)
   önerir;
-- `docker compose up -d --build` ile yığını başlatır, panelin hazır olmasını
+- imajları tek tek derleyip (`docker compose build <hizmet>`) yığını
+  `docker compose up -d` ile başlatır, panelin hazır olmasını
   bekler, ilk süper yöneticiyi oluşturur (şifre ekranda görünmez) ve panelin
   adresini yazar.
 
@@ -82,8 +87,8 @@ Kurulumdan sonraki işler için proje klasöründeki `scripts/mailbaa` betiği
 | Komut | Ne yapar |
 |---|---|
 | `scripts/mailbaa install` | `install.sh`'i çalıştırır. |
-| `scripts/mailbaa update` | Önce tam yedek alır, sonra `git pull --ff-only` ve `docker compose up -d --build`; veritabanı geçişleri panel açılırken uygulanır. Çalışma ağacında kaydedilmemiş değişiklik varsa durur. Sonunda sürümü (`git describe`) yazar. |
-| `scripts/mailbaa backup [--with-queue]` | Tam yedek (aşağıda). |
+| `scripts/mailbaa update` | Önce tam yedek alır (`./backups`'ta en yeni 3 yedek kalır, eskileri silinir), sonra `git pull --ff-only`, imajları tek tek derler ve `docker compose up -d`; veritabanı geçişleri panel açılırken uygulanır. Çalışma ağacında kaydedilmemiş değişiklik varsa durur. Sonunda sürümü (`git describe`) yazar. |
+| `scripts/mailbaa backup [--with-queue] [--keep N]` | Tam yedek (aşağıda). `--keep N`: yedek başarılı olunca `./backups`'ta en yeni N arşiv kalır. |
 | `scripts/mailbaa restore <dosya>` | Yedeği geri yükler (aşağıda). |
 | `scripts/mailbaa status` | Sürüm, konteynerler, panelin durumu, son yedek, boş disk. |
 | `scripts/mailbaa admin create <kullanıcı> [--role super\|domain] [--domains 1,2]` | Yönetici oluşturur; şifreyi iki kez sorar. |
@@ -92,6 +97,25 @@ Kurulumdan sonraki işler için proje klasöründeki `scripts/mailbaa` betiği
 
 `-p PROJE` ve `-f COMPOSE_DOSYASI` seçenekleri (komuttan önce) `docker compose`'a
 aktarılır; göreli `-f` yolları proje klasörüne görelidir.
+
+### Plan 2'den yükseltme
+
+`scripts/mailbaa` ve tam yedek Plan 3 ile geldi. Daha eski (Plan 2) bir
+kurulumda çalışan panelde `backup-db`/`health` komutları, `mb-backup` ve
+`mb-agent` volume'ları yoktur; `scripts/mailbaa update`/`backup` bunu görür ve
+yedek almaya çalışmadan ilk yükseltme yolunu yazar. İlk yükseltme bir kez
+elle yapılır:
+
+```sh
+git pull --ff-only
+docker compose up -d --build
+scripts/mailbaa backup
+```
+
+Sonraki güncellemeler için `scripts/mailbaa update` yeterlidir. `restore`,
+yardımcı olarak kullandığı panel imajında `integrity-check` komutu yoksa
+(eski imaj) imajı bu klasörden yeniden derler; bu durum "veritabanı bozuk"
+diye raporlanmaz.
 
 ## Sunucu adının DNS kayıtları (A/AAAA)
 
@@ -523,6 +547,21 @@ Veriler Docker volume'larında durur:
 ```sh
 scripts/mailbaa backup                # ./backups/mailbaa-<UTC zaman>.tar.gz (0600)
 scripts/mailbaa backup --with-queue   # posta kuyruğu (mb-postfix) da dahil
+scripts/mailbaa backup --keep 7       # sonra ./backups'ta en yeni 7 arşiv kalır
+```
+
+Elle alınan yedeklerde `--keep` verilmezse hiçbir arşiv silinmez;
+`scripts/mailbaa update`'in aldığı yedekler en yeni 3 arşivi bırakır. Silme
+yalnızca yedek başarıyla yazıldıktan sonra yapılır ve yalnızca
+`./backups/mailbaa-*.tar.gz` dosyalarına dokunur. Yedekten önce betik
+volume'ların boyutunu ölçer (`du`); `./backups`'ın bulunduğu diskte bunun
+yaklaşık iki katı boş yer yoksa hiçbir şey yazmadan durur.
+
+Her gece yedek için root'un crontab'ına (`sudo crontab -e`), proje klasörünü
+kendi yolunuzla değiştirerek:
+
+```sh
+30 3 * * * cd /opt/mailbaa && scripts/mailbaa backup --keep 7 >>/var/log/mailbaa-backup.log 2>&1
 ```
 
 Yığın çalışırken alınabilir. Veritabanları canlı dosyalardan değil, panelin

@@ -41,7 +41,9 @@ Kullanım: scripts/mailbaa [-p PROJE] [-f COMPOSE_DOSYASI]... <komut> [argümanl
 Komutlar:
   install                      ilk kurulum (install.sh'i çalıştırır)
   update                       önce yedek, sonra git pull --ff-only ve yeniden derleyip başlatma
-  backup [--with-queue]        tam yedek: ./backups/mailbaa-<zaman>.tar.gz
+  backup [--with-queue] [--keep N]
+                               tam yedek: ./backups/mailbaa-<zaman>.tar.gz
+                               (--keep N: başarılı yedekten sonra en yeni N arşiv kalır)
   restore <dosya>              yedeği geri yükler (yığını durdurur ve yeniden başlatır)
   status                       sürüm, konteynerler, panel sağlığı, son yedek
   admin create <kullanıcı> [--role super|domain] [--domains 1,2]
@@ -110,8 +112,99 @@ vol() { printf '%s_%s' "$PROJECT" "$1"; }
 # (the options must end with the image, which setup_project chose).
 hrun() { docker run --rm -i --network none --entrypoint sh "$@"; }
 
+# helper_has SUBCOMMAND: the helper image's mailbaa binary knows it. An
+# image from before Plan 3 answers "unknown command" (exit 2, as a usage
+# error does), so the output decides, not the exit status.
+helper_has() {
+	out=$(docker run --rm --network none --entrypoint /usr/local/lib/mailbaa/mailbaa "$HELPER_IMAGE" "$1" -h 2>&1 </dev/null || true)
+	case "$out" in
+	*"unknown command"*) return 1 ;;
+	esac
+	return 0
+}
+
+# ensure_helper_image: the helper image exists and has integrity-check
+# (restore needs it); an older panel image is rebuilt from this checkout.
 ensure_helper_image() {
 	docker image inspect "$HELPER_IMAGE" >/dev/null 2>&1 || dc build panel || die "panel imajı derlenemedi"
+	if ! helper_has integrity-check; then
+		info "Panel imajı bu betikten eski (integrity-check yok); yeniden derleniyor..."
+		dc build panel || die "panel imajı derlenemedi"
+		helper_has integrity-check || die "panel imajı hâlâ eski: integrity-check komutu yok (docker compose build panel çıktısına bakın)"
+	fi
+}
+
+# build_images builds the stack's images one at a time: in parallel the Go
+# and package builds need more memory than a 1 GB VPS has. Services without
+# a build section are skipped by compose.
+build_images() {
+	for s in $(dc config --services | tr -d '\r'); do
+		info "İmaj derleniyor: $s"
+		dc build "$s" || die "$s imajı derlenemedi (1 GB RAM'li sunucuda swap gerekir; README: Gerekenler)"
+	done
+}
+
+# plan2_stack: the stack was installed before Plan 3, so this script's
+# backup cannot run yet (the running panel has no backup-db, or the
+# mb-backup volume does not exist). A never started stack is not one.
+plan2_stack() {
+	docker volume inspect "$(vol mb-db)" >/dev/null 2>&1 || return 1
+	docker volume inspect "$(vol mb-backup)" >/dev/null 2>&1 || return 0
+	docker volume inspect "$(vol mb-agent)" >/dev/null 2>&1 || return 0
+	if panel_running; then
+		out=$(dc exec -T panel mailbaa backup-db -h 2>&1 </dev/null || true)
+		case "$out" in
+		*"unknown command"*) return 0 ;;
+		esac
+	fi
+	return 1
+}
+
+first_upgrade_help() {
+	cat >&2 <<'EOF'
+Çalışan kurulum bu betikten eski (Plan 2): panelde backup-db/health komutları
+ya da mb-backup/mb-agent volume'ları yok, bu yüzden bu betik henüz yedek
+alamaz. İlk yükseltmeyi bir kez elle yapın (proje klasöründe):
+
+  git pull --ff-only
+  docker compose up -d --build
+  scripts/mailbaa backup
+
+Panelin zamanlanmış yedeği ve volume'lar yeni sürümle oluşur. Bundan sonraki
+güncellemeler için "scripts/mailbaa update" yeterlidir (README: Plan 2'den
+yükseltme).
+EOF
+	exit 1
+}
+
+# free_space_check VOLUMES: the volumes (estimated with du in a helper
+# container) must fit twice into ./backups: the uncompressed member tars
+# and the archive exist side by side until the end.
+free_space_check() {
+	mounts=""
+	for v in mb-db $1; do mounts="$mounts -v $(vol "$v"):/v/$v:ro"; done
+	# shellcheck disable=SC2086 # mount options are split on purpose
+	used_kb=$(hrun $mounts "$HELPER_IMAGE" -c 'du -sk /v | tail -n 1 | cut -f1' </dev/null | tr -d '\r') ||
+		die "volume boyutları ölçülemedi"
+	case "$used_kb" in '' | *[!0-9]*) die "volume boyutları ölçülemedi: $used_kb" ;; esac
+	need_kb=$((used_kb * 2 + 10240))
+	free_kb=$(df -Pk backups | awk 'NR == 2 { print $4 }')
+	[ "$free_kb" -ge "$need_kb" ] ||
+		die "yedek için yeterli boş disk yok: veriler yaklaşık $((used_kb / 1024)) MiB, ./backups için yaklaşık $((need_kb / 1024)) MiB boş yer gerekli, $((free_kb / 1024)) MiB var. Eski yedekleri silin ya da --keep kullanın."
+}
+
+# prune_backups N: keeps the newest N host archives in ./backups (by the
+# UTC time in the name) and never the one just written.
+prune_backups() {
+	list=$(find backups -maxdepth 1 -type f -name 'mailbaa-*.tar.gz' | LC_ALL=C sort)
+	n=$(printf '%s\n' "$list" | grep -c . || true)
+	extra=$((n - $1))
+	[ "$extra" -gt 0 ] || return 0
+	for f in $(printf '%s\n' "$list" | head -n "$extra"); do
+		[ "$f" = "$BACKUP_FILE" ] && continue
+		rm -f -- "$f"
+		info "Eski yedek silindi: $f"
+	done
 }
 
 version() { git describe --tags --always --dirty 2>/dev/null || printf 'unknown'; }
@@ -179,14 +272,24 @@ trap 'exit 130' INT TERM
 BACKUP_FILE=""
 cmd_backup() {
 	with_queue=0
+	keep=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--with-queue) with_queue=1 ;;
+		--keep)
+			[ $# -ge 2 ] || die "--keep bir sayı ister"
+			case "$2" in
+			'' | *[!0-9]* | 0*) die "--keep 1 ya da daha büyük bir sayı ister: $2" ;;
+			esac
+			keep=$2
+			shift
+			;;
 		*) die "backup: bilinmeyen argüman: $1" ;;
 		esac
 		shift
 	done
 	setup_project
+	plan2_stack && first_upgrade_help
 	vols="mb-panel mb-dkim mb-certs mb-agent mb-vmail"
 	[ "$with_queue" = 1 ] && vols="$vols mb-postfix"
 	for v in mb-db mb-backup $vols; do
@@ -200,6 +303,7 @@ cmd_backup() {
 	umask 077
 	mkdir -p backups
 	chmod 700 backups
+	free_space_check "$vols"
 	ts=$(date -u +%Y%m%dT%H%M%SZ)
 	WORK="backups/.tmp-$ts"
 	rm -rf "$WORK"
@@ -263,6 +367,9 @@ cmd_backup() {
 	umask "$old_umask"
 	info "Yedek hazır: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
 	info "Bu dosya secret.key ve tüm postaları içerir: sunucu dışında güvenli bir yere kopyalayın."
+	if [ "$keep" -gt 0 ]; then
+		prune_backups "$keep"
+	fi
 }
 
 # manifest_get KEY: value from $WORK/manifest.
@@ -331,12 +438,16 @@ cmd_restore() {
 	# The DB snapshots must be sound before anything is stopped.
 	ensure_helper_image
 	# shellcheck disable=SC2016 # expands inside the helper container
-	ic=$(hrun "$HELPER_IMAGE" -c '
+	if ! ic=$(hrun "$HELPER_IMAGE" -c '
 		set -e
 		t=$(mktemp -d)
 		tar -C "$t" -xf -
-		/usr/local/lib/mailbaa/mailbaa integrity-check "$t/mail.db" "$t/panel.db"' <"$WORK/db.tar" 2>&1) ||
+		/usr/local/lib/mailbaa/mailbaa integrity-check "$t/mail.db" "$t/panel.db"' <"$WORK/db.tar" 2>&1); then
+		case "$ic" in
+		*"unknown command"*) die "panel imajında integrity-check komutu yok; hiçbir şey değiştirilmedi (docker compose build panel ile yeniden derleyin)" ;;
+		esac
 		die "yedekteki veritabanları bozuk, hiçbir şey değiştirilmedi: $ic"
+	fi
 
 	info "Yedek: $file"
 	info "  oluşturulma: $(manifest_get created)  kaynak: $(manifest_get source)  sürüm: $(manifest_get version)"
@@ -399,8 +510,10 @@ cmd_update() {
 		[ -z "$(git status --porcelain --untracked-files=no)" ] ||
 			die "çalışma ağacında kaydedilmemiş değişiklik var; önce bunları kaydedin ya da geri alın (git status)"
 	fi
-	info "Güncellemeden önce yedek alınıyor..."
-	cmd_backup
+	setup_project
+	plan2_stack && first_upgrade_help
+	info "Güncellemeden önce yedek alınıyor (en yeni 3 yedek saklanır)..."
+	cmd_backup --keep 3
 	if [ -d .git ]; then
 		old_head=$(git rev-parse HEAD)
 		ROLLBACK_HINT="Güncelleme başarısız. Eski sürüme dönmek için:
@@ -414,7 +527,8 @@ cmd_update() {
 		umask 022
 		dc pull
 	fi
-	dc up -d --build
+	build_images
+	dc up -d
 	wait_healthy 180
 	ROLLBACK_HINT=""
 	info "Güncellendi. Sürüm: $(version)"
@@ -427,6 +541,8 @@ cmd_status() {
 	dc ps
 	if panel_running && dc exec -T panel mailbaa health >/dev/null 2>&1; then
 		info "Panel:  çalışıyor"
+	elif plan2_stack; then
+		info "Panel:  bu betikten eski bir sürüm (Plan 2); README: Plan 2'den yükseltme"
 	else
 		info "Panel:  yanıt vermiyor"
 	fi
