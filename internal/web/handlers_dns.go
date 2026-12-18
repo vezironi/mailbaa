@@ -545,16 +545,28 @@ func (s *Server) domainTarget(d store.Domain) (t dnsTarget, errKey string, noDKI
 	if err != nil {
 		return t, "", false, err
 	}
+	pendSel, pendPub, pending, err := s.store.PendingDKIMKey(d.ID)
+	if err != nil {
+		return t, "", false, err
+	}
 	// SPFInclude stays empty until a relay can be configured.
 	wants := func(name string) []dnsplan.Want {
 		all := dnsplan.DomainRecords(dnsplan.DomainParams{Domain: name, Hostname: host, DKIMSelector: sel, DKIMPublicB64: pub})
-		if !noDKIM {
-			return all
-		}
 		var out []dnsplan.Want
 		for _, w := range all {
-			if w.Purpose != "dns.purpose.dkim" {
+			if w.Purpose != "dns.purpose.dkim" || !noDKIM {
 				out = append(out, w)
+			}
+			// A pending key's record goes next to the active one (which
+			// stays: it signs until the pending key is activated).
+			if w.Purpose == "dns.purpose.dkim" && pending {
+				pw := dnsplan.DomainRecords(dnsplan.DomainParams{Domain: name, Hostname: host, DKIMSelector: pendSel, DKIMPublicB64: pendPub})
+				for _, p := range pw {
+					if p.Purpose == "dns.purpose.dkim" {
+						p.Purpose = "dns.purpose.dkim_pending"
+						out = append(out, p)
+					}
+				}
 			}
 		}
 		return out

@@ -214,8 +214,12 @@ type domainPage struct {
 	HostnameMissing bool
 	DKIMMissing     bool
 	Check           *checkView // last DNS check, nil when never checked
-	Error           string     // i18n key
-	Warn            string     // i18n key
+	DKIMPending     *dkimPendingView
+	DKIMRetired     []dkimRetiredView // retired keys whose records may be deleted
+	Tokens          []store.CFToken   // the admin's tokens, for the DKIM cleanup
+	Error           string            // i18n key
+	ErrorArg        string            // argument of Error, if it takes one
+	Warn            string            // i18n key
 	// Submitted values of the form that failed, to show them back.
 	MailboxForm, AliasForm, DomainAliasForm url.Values
 }
@@ -248,6 +252,10 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 		return
 	}
 	if page.Check, err = s.lastCheckView(r, d.ID); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if err = s.dkimView(r, d, &page); err != nil {
 		s.serverError(w, r, err)
 		return
 	}

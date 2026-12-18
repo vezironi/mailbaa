@@ -168,6 +168,14 @@ func warnKey(r *http.Request) string {
 		return "warn.dkim_failed"
 	case "check_running":
 		return "check.running"
+	case "dkim_busy":
+		return "dkim.busy"
+	case "dkim_cleaned":
+		return "dkim.cleanup.done"
+	case "dkim_cleanup_none":
+		return "dkim.cleanup.none"
+	case "dkim_cleanup_failed":
+		return "dkim.cleanup.failed"
 	}
 	return ""
 }

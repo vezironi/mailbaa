@@ -38,6 +38,7 @@ type fakeCF struct {
 	tokens    []string
 	creates   []cloudflare.Record
 	updates   []cloudflare.Record
+	deletes   []cloudflare.Record
 	writes    int
 	writeErr  func(n int) error // called with the 1-based write number
 	listErr   map[string]error  // by zone id

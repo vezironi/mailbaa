@@ -378,6 +378,13 @@ func tagValue(rec, tag string) (string, bool) {
 
 func stripSpace(s string) string { return strings.Join(strings.Fields(s), "") }
 
+// DKIMPublished reports whether the TXT record <selector>._domainkey.<domain>
+// carries publicB64 (p= compared without whitespace, split strings joined).
+// A failed lookup counts as not published.
+func DKIMPublished(ctx context.Context, r Resolver, domain, selector, publicB64 string) bool {
+	return checkDKIM(ctx, r, Params{Domain: domain, DKIMSelector: selector, DKIMPublicB64: publicB64}).Status == StatusOK
+}
+
 func checkDKIM(ctx context.Context, r Resolver, p Params) Item {
 	it := Item{Key: "check.dkim"}
 	if p.DKIMSelector == "" || p.DKIMPublicB64 == "" {

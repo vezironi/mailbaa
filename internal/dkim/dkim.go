@@ -46,7 +46,11 @@ func TXTValue(publicB64 string) string {
 // refreshes the files.
 func EnsureForDomain(s *store.Store, dir string, domainID int64) error {
 	if _, _, err := s.ActiveDKIMKey(domainID); errors.Is(err, store.ErrNotFound) {
-		sel, priv, pub, err := Generate(domainID, time.Now())
+		base, priv, pub, err := Generate(domainID, time.Now())
+		if err != nil {
+			return err
+		}
+		sel, err := freeSelector(s, domainID, base)
 		if err != nil {
 			return err
 		}
@@ -86,7 +90,8 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 // WriteFiles writes <domain>.<selector>.key for every domain with an active
 // key (inactive domains included: signing is harmless) plus a copy for each
 // active domain alias of such a domain, then selectors.map, and finally
-// deletes .key files that are no longer wanted. The map is written last
+// deletes .key files that are no longer wanted. Only active keys are
+// written: pending keys (maybe not in DNS yet) and retired keys never are. The map is written last
 // among the writes so it never references a missing key file.
 func WriteFiles(dir string, s *store.Store) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -152,4 +157,61 @@ func WriteFiles(dir string, s *store.Store) error {
 		}
 	}
 	return nil
+}
+
+// ErrNoSelector is returned when every selector of the day (mb<date>,
+// mb<date>b … mb<date>z) is already used by the domain.
+var ErrNoSelector = errors.New("dkim: no free selector for today")
+
+// freeSelector returns base, or base with the first free suffix b..z.
+func freeSelector(s *store.Store, domainID int64, base string) (string, error) {
+	for c := 'a'; c <= 'z'; c++ {
+		sel := base
+		if c != 'a' {
+			sel += string(c)
+		}
+		used, err := s.DKIMSelectorUsed(domainID, sel)
+		if err != nil {
+			return "", err
+		}
+		if !used {
+			return sel, nil
+		}
+	}
+	return "", ErrNoSelector
+}
+
+// Rotate creates the domain's pending key and returns its selector. A
+// pending key is never written to the signing files: it becomes the signing
+// key only through store.ActivateDKIMKey (after its DNS record is seen) and
+// WriteFiles. If a pending key already exists it is returned unchanged.
+// The domain must have an active key (store.ErrNotFound otherwise).
+func Rotate(s *store.Store, domainID int64, now time.Time) (string, error) {
+	if sel, _, ok, err := s.PendingDKIMKey(domainID); err != nil || ok {
+		return sel, err
+	}
+	if _, _, err := s.ActiveDKIMKey(domainID); err != nil {
+		return "", err
+	}
+	base, priv, pub, err := Generate(domainID, now)
+	if err != nil {
+		return "", err
+	}
+	for {
+		sel, err := freeSelector(s, domainID, base)
+		if err != nil {
+			return "", err
+		}
+		switch err := s.AddPendingDKIMKey(domainID, sel, priv, pub); {
+		case err == nil:
+			return sel, nil
+		case errors.Is(err, store.ErrDKIMPending): // a concurrent Rotate won
+			sel, _, _, err := s.PendingDKIMKey(domainID)
+			return sel, err
+		case errors.Is(err, store.ErrExists): // taken meanwhile: next suffix
+			continue
+		default:
+			return "", err
+		}
+	}
 }

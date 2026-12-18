@@ -133,6 +133,10 @@ func (s *Server) routes() {
 	s.app.HandleFunc("GET /domains/{id}", s.handleDomain)
 	s.app.HandleFunc("POST /domains/{id}", s.handleDomainUpdate)
 	s.app.HandleFunc("POST /domains/{id}/delete", s.handleDomainDelete)
+	// DKIM key rotation (handlers_dkim.go).
+	s.app.HandleFunc("POST /domains/{id}/dkim/rotate", s.handleDKIMRotate)
+	s.app.HandleFunc("POST /domains/{id}/dkim/activate", s.handleDKIMActivate)
+	s.app.HandleFunc("POST /domains/{id}/dkim/cleanup", s.handleDKIMCleanup)
 	s.app.HandleFunc("POST /domains/{id}/mailboxes", s.handleMailboxCreate)
 	s.app.HandleFunc("GET /mailboxes/{id}", s.handleMailbox)
 	s.app.HandleFunc("POST /mailboxes/{id}", s.handleMailboxUpdate)

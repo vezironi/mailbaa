@@ -540,6 +540,10 @@ func mergeSPF(have []string, mxAt int, missing []string) string {
 	return strings.Join(out, " ")
 }
 
+// DKIMKey returns the p= value of a TXT record's content (quoted strings
+// joined) with all whitespace removed, "" when there is none.
+func DKIMKey(content string) string { return dkimKey(content) }
+
 // dkimKey returns the p= value with all whitespace removed.
 func dkimKey(content string) string {
 	for _, tag := range strings.Split(normTXT(content), ";") {
