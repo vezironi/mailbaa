@@ -11,7 +11,9 @@
 # MAILBAA_SUBNET (CIDR, a /24) and MAILBAA_IP_PREFIX (its first three
 # octets), e.g. 10.88.7.0/24 and 10.88.7.
 # mailbaa-agent listens on :8700 in the postfix and dovecot containers; it is
-# never published and needs the token in the mb-agent volume.
+# never published and needs the token in the mb-agent volume. The token is
+# 0600 5002:5002 (panel user) in a 0700 directory: the agents run as root
+# and read it; no daemon user (postfix, dovecot) can.
 name: mailbaa
 
 x-common: &common
@@ -52,7 +54,8 @@ services:
       # Panel-only DB (admins, sessions, DKIM private keys, API tokens).
       # Mounted by no other service.
       - mb-panel:/data/panel
-      # mailbaa-agent token (created by the panel; read-only elsewhere).
+      # mailbaa-agent token (created by the panel, 0600; read-only and
+      # root-only in postfix/dovecot).
       - mb-agent:/data/agent
     networks:
       mailbaa:

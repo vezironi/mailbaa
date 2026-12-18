@@ -146,6 +146,11 @@ aynı bölümde **DKIM anahtarı oluştur** düğmesi görünür.
 | `MAILBAA_SUBNET` | `172.31.250.0/24` | İç compose ağının alt ağı (/24). Sabit adresler: Dovecot `.10`, panel `.20`, Postfix `.30`, Rspamd `.40`. Değiştirirseniz `MAILBAA_IP_PREFIX`'i de aynı ağa göre ayarlayın. |
 | `MAILBAA_IP_PREFIX` | `172.31.250` | `MAILBAA_SUBNET`'in ilk üç sekizlisi (sabit adresler bundan türetilir). |
 
+Panel, Postfix ve Dovecot konteynerlerindeki iç ajana (`mailbaa-agent`, port
+8700, dışarı açılmaz) ilk açılışta üretilen `/data/agent/token` ile erişir. Bu
+dosya yalnızca panel kullanıcısına ve root'a açıktır (`0600`); Postfix/Dovecot
+süreçleri onu okuyamaz.
+
 ## Veri ve yedek
 
 Veriler Docker volume'larında durur:

@@ -137,28 +137,63 @@ func TestTokenRotationRereadsFile(t *testing.T) {
 func TestMissingTokenFileRefusesAll(t *testing.T) {
 	e := newEnv(t, "postfix")
 	os.Remove(e.tokenF)
-	srv, err := New(Config{Role: "postfix", TokenFile: e.tokenF, Runner: e.run, LogPath: filepath.Join(e.dir, "x.log")})
+	now := time.Unix(1766000000, 0)
+	srv, err := New(Config{Role: "postfix", TokenFile: e.tokenF, Runner: e.run, LogPath: filepath.Join(e.dir, "x.log"),
+		Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := srv.Handler()
-	for _, hdr := range []string{"", "Bearer ", "Bearer x"} {
+	get := func(hdr string) int {
 		req := httptest.NewRequest("GET", "/queue", nil)
 		req.Header.Set("Authorization", hdr)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("%q without token file: %d", hdr, rec.Code)
+		return rec.Code
+	}
+	for _, hdr := range []string{"", "Bearer ", "Bearer x"} {
+		if c := get(hdr); c != http.StatusUnauthorized {
+			t.Fatalf("%q without token file: %d", hdr, c)
 		}
 	}
-	// The panel creates the token later: the agent picks it up.
+	// The panel creates the token later: the agent picks it up on the next
+	// re-read (at most one per second).
 	os.WriteFile(e.tokenF, []byte(testToken), 0o640)
-	req := httptest.NewRequest("GET", "/queue", nil)
-	req.Header.Set("Authorization", "Bearer "+testToken)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("after token appears: %d", rec.Code)
+	now = now.Add(time.Second)
+	if c := get("Bearer " + testToken); c != http.StatusOK {
+		t.Fatalf("after token appears: %d", c)
+	}
+}
+
+func TestTokenRereadRateLimitedAndKeptOnFailure(t *testing.T) {
+	e := newEnv(t, "postfix")
+	newTok := strings.Repeat("cd", 32)
+	// A wrong token triggers a re-read at t0.
+	if rec := e.do("GET", "/queue", "", strings.Repeat("f", 64)); rec.Code != http.StatusUnauthorized {
+		t.Fatal(rec.Code)
+	}
+	os.WriteFile(e.tokenF, []byte(newTok), 0o640)
+	// Same second: no second re-read, the new token is not seen yet.
+	if rec := e.do("GET", "/queue", "", newTok); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("re-read not rate limited: %d", rec.Code)
+	}
+	e.now = e.now.Add(time.Second)
+	if rec := e.do("GET", "/queue", "", newTok); rec.Code != http.StatusOK {
+		t.Fatalf("after 1s: %d", rec.Code)
+	}
+	// A failing re-read (file gone or broken) keeps the loaded token.
+	os.Remove(e.tokenF)
+	e.now = e.now.Add(time.Second)
+	if rec := e.do("GET", "/queue", "", testToken); rec.Code != http.StatusUnauthorized {
+		t.Fatal(rec.Code)
+	}
+	os.WriteFile(e.tokenF, []byte("short"), 0o640)
+	e.now = e.now.Add(time.Second)
+	if rec := e.do("GET", "/queue", "", testToken); rec.Code != http.StatusUnauthorized {
+		t.Fatal(rec.Code)
+	}
+	if rec := e.do("GET", "/queue", "", newTok); rec.Code != http.StatusOK {
+		t.Fatalf("loaded token dropped after a failed re-read: %d", rec.Code)
 	}
 }
 
@@ -320,5 +355,31 @@ func TestRotateLogs(t *testing.T) {
 	}
 	if got := pf.run.called(); len(got) != 1 || got[0] != "postfix reload" {
 		t.Errorf("postfix reopen calls: %v", got)
+	}
+}
+
+func TestRotateLogsRetriesFailedReopen(t *testing.T) {
+	e := newEnv(t, "dovecot")
+	log := e.srv.cfg.LogPath
+	e.srv.cfg.MaxLogSize = 10
+	os.WriteFile(log, []byte(strings.Repeat("x", 10)), 0o600)
+	e.run.err["doveadm log reopen"] = fmt.Errorf("exit status 75")
+	if rotated, err := e.srv.RotateLogs(context.Background()); !rotated || err == nil {
+		t.Fatalf("rotated=%v err=%v; want rotated with reopen error", rotated, err)
+	}
+	// Next ticks: nothing to rotate (no base file), but the reopen is
+	// retried until it succeeds.
+	if _, err := e.srv.RotateLogs(context.Background()); err == nil {
+		t.Fatal("pending reopen not retried (or error swallowed)")
+	}
+	delete(e.run.err, "doveadm log reopen")
+	if _, err := e.srv.RotateLogs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.RotateLogs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.run.called(); len(got) != 3 {
+		t.Fatalf("reopen calls %v, want 3 (fail, fail, ok) and none after", got)
 	}
 }

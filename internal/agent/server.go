@@ -89,9 +89,15 @@ type Config struct {
 type Server struct {
 	cfg Config
 
-	mu    sync.Mutex
-	token []byte // sha256 of the current token; nil when none is loaded
+	mu         sync.Mutex
+	token      []byte    // sha256 of the current token; nil when none is loaded
+	lastReread time.Time // last re-read after a mismatch (rate limit)
+
+	reopenPending bool // a rotation happened but the reopen command failed
 }
+
+// tokenRereadInterval rate-limits token re-reads after a mismatch.
+const tokenRereadInterval = time.Second
 
 // DefaultLogPath returns the log file of a role.
 func DefaultLogPath(role string) string {
@@ -136,14 +142,13 @@ func New(cfg Config) (*Server, error) {
 }
 
 // reloadToken reads the token file; it reports whether the token changed.
+// A failed read keeps the token already loaded.
 func (s *Server) reloadToken() (bool, error) {
 	tok, err := ReadToken(s.cfg.TokenFile)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
-		changed := s.token != nil
-		s.token = nil
-		return changed, err
+		return false, err
 	}
 	sum := sha256.Sum256([]byte(tok))
 	changed := s.token == nil || !bytes.Equal(s.token, sum[:])
@@ -172,7 +177,18 @@ func (s *Server) authorized(r *http.Request) bool {
 	if s.tokenMatches(sum[:]) {
 		return true
 	}
-	// Tolerate token rotation: re-read the file once, then compare again.
+	// Tolerate token rotation: re-read the file (at most once per second),
+	// then compare again.
+	s.mu.Lock()
+	now := s.cfg.Now()
+	allowed := s.lastReread.IsZero() || now.Sub(s.lastReread) >= tokenRereadInterval
+	if allowed {
+		s.lastReread = now
+	}
+	s.mu.Unlock()
+	if !allowed {
+		return false
+	}
 	if changed, _ := s.reloadToken(); changed {
 		return s.tokenMatches(sum[:])
 	}
@@ -326,9 +342,18 @@ func tailLines(paths []string, n int, needle string) ([]string, error) {
 }
 
 // RotateLogs renames the log to .1 (and .1 to .2, dropping the old .2) when
-// it reached MaxLogSize, then makes the daemon reopen its log. It reports
+// it reached MaxLogSize, then makes the daemon reopen its log. A failed
+// reopen is retried on every later call until it succeeds. It reports
 // whether it rotated.
 func (s *Server) RotateLogs(ctx context.Context) (bool, error) {
+	s.mu.Lock()
+	pending := s.reopenPending
+	s.mu.Unlock()
+	if pending {
+		if err := s.reopenLog(ctx); err != nil {
+			return false, err
+		}
+	}
 	p := s.cfg.LogPath
 	fi, err := os.Stat(p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -349,8 +374,15 @@ func (s *Server) RotateLogs(ctx context.Context) (bool, error) {
 	if err := os.Rename(p, p+".1"); err != nil {
 		return false, err
 	}
+	return true, s.reopenLog(ctx)
+}
+
+// reopenLog makes the daemon reopen its log file and tracks failure so the
+// next RotateLogs call retries.
+func (s *Server) reopenLog(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
+	var err error
 	if s.cfg.Role == "postfix" {
 		// postlogd reopens maillog_file on reload ("postfix logrotate" does
 		// the same).
@@ -358,5 +390,11 @@ func (s *Server) RotateLogs(ctx context.Context) (bool, error) {
 	} else {
 		_, err = s.cfg.Runner.Run(ctx, "doveadm", "log", "reopen")
 	}
-	return true, err
+	s.mu.Lock()
+	s.reopenPending = err != nil
+	s.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("log reopen (will retry): %w", err)
+	}
+	return nil
 }

@@ -248,8 +248,16 @@ pass "postfix/dovecot/rspamd: no /data/panel; panel: $perm"
 
 # ---------------------------------------------------------------------------
 step "1c. mailbaa-agent: token required, internal network only"
-perm="$("${DC[@]}" exec -T panel stat -c '%a %u:%g' /data/agent/token 2>&1)" || fail "stat /data/agent/token" "$perm"
-[ "$perm" = "640 5002:5001" ] || fail "/data/agent/token is $perm, want 640 5002:5001"
+perm="$("${DC[@]}" exec -T panel stat -c '%a %u:%g' /data/agent /data/agent/token 2>&1)" || fail "stat /data/agent" "$perm"
+[ "$perm" = $'2700 5002:5002\n600 5002:5002' ] || fail "/data/agent and token: want 2700/600 5002:5002" "$perm"
+# The daemon users (postfix, dovecot; both in GID 5001) must not read it.
+for pair in postfix:postfix dovecot:dovecot dovecot:dovenull; do
+	svc="${pair%%:*}" user="${pair##*:}"
+	if out="$("${DC[@]}" exec -T "$svc" su -s /bin/sh "$user" -c 'cat /data/agent/token' 2>&1)"; then
+		fail "user $user in $svc can read the agent token"
+	fi
+	grep -q "Permission denied" <<<"$out" || fail "$svc/$user: unexpected output reading the token" "$out"
+done
 for role in postfix dovecot; do
 	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" 2>&1)" || fail "agent-ping $role" "$out"
 	[ "$out" = 200 ] || fail "$role agent with token: $out, want 200"
@@ -266,7 +274,7 @@ for pair in panel:20 dovecot:10 postfix:30 rspamd:40; do
 	ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q "$svc")")"
 	[ "$ip" = "172.31.249.${pair##*:}" ] || fail "$svc has IP $ip, want 172.31.249.${pair##*:}"
 done
-pass "token 640 5002:5001; postfix/dovecot agents: 200 with token, 401 without; static IPs"
+pass "token 600 5002:5002, unreadable by postfix/dovecot/dovenull; agents: 200 with token, 401 without; static IPs"
 
 # ---------------------------------------------------------------------------
 step "2. authenticated submission on 587 (ali -> veli)"

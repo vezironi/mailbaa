@@ -33,13 +33,16 @@ chmod 0700 /data/panel
 [ -e "$PANEL_DB" ] || install -m 0600 -o 5002 -g 5002 /dev/null "$PANEL_DB"
 find /data/panel -type f -exec chmod 0600 {} +
 
-# mailbaa-agent token (written by the panel on first start, read by the
-# agents in the Postfix/Dovecot containers, which mount this volume
-# read-only). setgid so the file gets group 5001; 0640.
+# mailbaa-agent token (written by the panel on first start). Only the panel
+# user and root may read it: the agents run as root in the Postfix/Dovecot
+# containers (volume mounted read-only); no daemon user (postfix, dovecot,
+# both in GID 5001) can. Anything under /data/agent a daemon needs later is
+# read by a root step and turned into daemon-owned config. The setgid bit
+# makes the panel's new files group 5002 instead of its GID 5001.
 mkdir -p /data/agent
-chown 5002:5001 /data/agent
-chmod 2750 /data/agent
-find /data/agent -type f -exec chown 5002:5001 {} + -exec chmod 0640 {} +
+chown 5002:5002 /data/agent
+chmod 2700 /data/agent
+find /data/agent -type f -exec chown 5002:5002 {} + -exec chmod 0600 {} +
 
 if [ "$#" -gt 0 ]; then
 	exec /usr/local/bin/mailbaa "$@"

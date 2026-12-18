@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -78,7 +80,9 @@ func TestClientAgainstServer(t *testing.T) {
 func TestEnsureToken(t *testing.T) {
 	dir := t.TempDir()
 	p := dir + "/agent/token"
-	if err := EnsureToken(p); err != nil {
+	var logged []string
+	logf := func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	if err := EnsureToken(p, logf); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(p)
@@ -89,7 +93,10 @@ func TestEnsureToken(t *testing.T) {
 	if len(tok) != 64 || strings.Trim(tok, "0123456789abcdef") != "" {
 		t.Fatalf("token %q", tok)
 	}
-	if err := EnsureToken(p); err != nil {
+	if fi, _ := os.Stat(p); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, want 0600", fi.Mode().Perm())
+	}
+	if err := EnsureToken(p, logf); err != nil {
 		t.Fatal(err)
 	}
 	if b2, _ := os.ReadFile(p); string(b2) != string(b) {
@@ -98,5 +105,24 @@ func TestEnsureToken(t *testing.T) {
 	got, err := ReadToken(p)
 	if err != nil || got != tok {
 		t.Fatalf("ReadToken %q %v", got, err)
+	}
+	if len(logged) != 0 {
+		t.Fatalf("logged for a valid token: %v", logged)
+	}
+	// Invalid existing tokens are replaced (and logged).
+	for _, bad := range []string{"", "short\n", strings.Repeat("z", 64), strings.Repeat("ab", 31) + "\n"} {
+		os.WriteFile(p, []byte(bad), 0o600)
+		logged = nil
+		if err := EnsureToken(p, logf); err != nil {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		nb, _ := os.ReadFile(p)
+		nt := strings.TrimSpace(string(nb))
+		if len(nt) != 64 || strings.Trim(nt, "0123456789abcdef") != "" {
+			t.Fatalf("%q not replaced: %q", bad, nb)
+		}
+		if len(logged) != 1 {
+			t.Fatalf("%q: replacement not logged: %v", bad, logged)
+		}
 	}
 }

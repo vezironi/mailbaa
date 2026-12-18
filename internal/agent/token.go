@@ -24,17 +24,31 @@ func ReadToken(path string) (string, error) {
 	return tok, nil
 }
 
-// EnsureToken creates the token file (32 random bytes, hex, mode 0640) when
-// it does not exist yet. The directory is created 0750 when missing; in the
-// panel container the entrypoint makes it setgid 5001 so the file gets the
-// shared group. An existing token is left alone.
-func EnsureToken(path string) error {
-	if _, err := os.Lstat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+// validToken reports whether tok is what EnsureToken writes: 64 lowercase
+// hex characters.
+func validToken(tok string) bool {
+	return len(tok) == 64 && strings.Trim(tok, "0123456789abcdef") == ""
+}
+
+// EnsureToken makes sure path holds a valid token (32 random bytes as hex,
+// mode 0600: only the panel user and root, i.e. the agents, may read it).
+// A missing file is created without ever replacing a file another process
+// wrote meanwhile; an existing file that is not a valid token (short,
+// garbage, unreadable) is replaced atomically and logged. The directory is
+// created 0700 when missing.
+func EnsureToken(path string, logf func(string, ...any)) error {
+	if logf == nil {
+		logf = func(string, ...any) {}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	_, statErr := os.Lstat(path)
+	if statErr == nil {
+		if b, err := os.ReadFile(path); err == nil && validToken(strings.TrimSpace(string(b))) {
+			return nil
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	b := make([]byte, 32)
@@ -50,17 +64,23 @@ func EnsureToken(path string) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o640); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// Link instead of rename: never replaces a token another process wrote
-	// in the meantime.
-	if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+	if statErr != nil {
+		// Missing: link, so a token written by someone else meanwhile wins.
+		if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
+	logf("agent token at %s was not a valid token; replaced it with a new one", path)
 	return nil
 }

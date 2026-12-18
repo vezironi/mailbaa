@@ -208,7 +208,7 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		return nil, nil, nil, fmt.Errorf("secret key: %w", err)
 	}
 	if cfg.AgentTokenPath != "" {
-		if err := agent.EnsureToken(cfg.AgentTokenPath); err != nil {
+		if err := agent.EnsureToken(cfg.AgentTokenPath, func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }); err != nil {
 			return nil, nil, nil, fmt.Errorf("agent token: %w", err)
 		}
 	}
