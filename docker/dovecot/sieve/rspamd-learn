@@ -2,7 +2,8 @@
 # Sieve pipe program (sieve_pipe_bin_dir): rspamd-learn spam|ham, message on
 # stdin. Sends it to the rspamd controller, which accepts learn requests
 # from this container's fixed address without a password (secure_ip) and
-# from nowhere else. Runs as the mail user (vmail).
+# from nowhere else. Runs as the mail user (vmail). Never blocks longer
+# than 8s (Dovecot's sieve_pipe_exec_timeout is 10s).
 set -eu
 case "${1:-}" in
 spam | ham) ;;
@@ -11,4 +12,11 @@ spam | ham) ;;
 	exit 64
 	;;
 esac
-exec curl -sS --max-time 20 --fail -o /dev/null --data-binary @- "http://rspamd:11334/learn$1"
+code="$(curl -sS --connect-timeout 2 --max-time 8 -o /dev/null -w '%{http_code}' \
+	--data-binary @- "http://rspamd:11334/learn$1")" || code="${code:-000}"
+case "$code" in
+# 208: rspamd already learned this message as $1 (verified with 4.3).
+200 | 208) exit 0 ;;
+esac
+echo "rspamd-learn $1: HTTP $code" >&2
+exit 1

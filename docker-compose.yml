@@ -23,6 +23,9 @@
 # address; rspamd's controller :11334 (never published) takes spam/ham
 # learning requests from dovecot's fixed address without a password and
 # from nobody else (no shared secret; rspamd mounts no shared volume).
+# Rspamd keeps the last fetched map in mb-rspamd (/var/lib/rspamd) and uses
+# it across restarts and while the panel is down; only on the very first
+# start, until the first fetch, every domain rejects at 15 (no Junk domains).
 # The panel's :10031 (never published) is the Postfix policy service for the
 # hourly send limit; it answers only postfix's fixed address. The smarthost
 # relay set in the panel goes to mb-agent as relay/relay.json; the Postfix

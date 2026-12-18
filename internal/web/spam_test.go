@@ -58,6 +58,11 @@ func TestDomainAdminSetsSpamAction(t *testing.T) {
 	if !strings.Contains(page, `name="spam_action"`) || !strings.Contains(page, i18n.T("tr", "domain.spam_junk")) {
 		t.Fatalf("no spam action field for a domain admin:\n%s", page)
 	}
+	// The hint says that score >= 6 always goes to Junk; the action only
+	// decides >= 15 (ruling R36).
+	if !strings.Contains(page, "6 ve üstü olan posta her zaman alıcının Junk klasörüne konur") || !strings.Contains(page, "15 ve üstü") {
+		t.Fatalf("spam hint does not explain the thresholds:\n%s", page)
+	}
 	expectStatus(t, e.post(s, fmt.Sprintf("/domains/%d", e.own.ID), url.Values{"spam_action": {"junk"}, "default_quota": {"1024"}}),
 		http.StatusSeeOther, "set junk")
 	if d, _ := e.st.GetDomain(e.own.ID); d.SpamAction != store.SpamJunk {

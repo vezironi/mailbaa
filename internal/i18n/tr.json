@@ -36,7 +36,7 @@
   "domain.spam_action": "Spam eylemi",
   "domain.spam_reject": "Reddet",
   "domain.spam_junk": "Junk klasörüne taşı",
-  "domain.spam_hint": "Spam puanı ret eşiğini (15) aşan iletiler: Reddet seçiliyse gönderene geri çevrilir, Junk seçiliyse alıcının Junk klasörüne konur. İletinin bir alıcısı bile Junk seçili bir domaindeyse ileti reddedilmez, tüm alıcılara Junk klasörüne gider. Değişiklik yaklaşık bir dakika içinde etkinleşir. Kullanıcılar bir iletiyi Junk klasörüne taşıyınca spam, Junk'tan çıkarınca spam değil olarak öğretilir.",
+  "domain.spam_hint": "Spam puanı 6 ve üstü olan posta her zaman alıcının Junk klasörüne konur. Bu ayar yalnızca puanı 15 ve üstü olan, çok belirgin spam için geçerlidir: Reddet seçiliyse SMTP aşamasında geri çevrilir, Junk seçiliyse o da reddedilmeden Junk klasörüne konur. Bir postanın alıcılarından biri bile Junk seçili bir domaindeyse posta reddedilmez, tüm alıcılara Junk klasörüne gider. Değişiklik yaklaşık bir dakika içinde etkinleşir. Kullanıcılar bir postayı Junk klasörüne taşıyınca spam, Junk'tan çıkarınca spam değil olarak öğretilir.",
   "domain.zero_unlimited": "Sınırlarda 0 sınırsız demektir. Varsayılan kota 0 ise 1024 MiB kullanılır.",
   "domain.mailboxes": "Posta kutuları",
   "domain.no_mailboxes": "Bu domainde henüz posta kutusu yok.",

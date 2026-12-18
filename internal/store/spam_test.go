@@ -37,16 +37,23 @@ func TestDomainSpamActionDefaultAndUpdate(t *testing.T) {
 
 func TestJunkDomainNames(t *testing.T) {
 	s := newTestStore(t)
-	j, _ := s.CreateDomain(Domain{Name: "junk.com", Active: true, SpamAction: SpamJunk})
-	r, _ := s.CreateDomain(Domain{Name: "reject.com", Active: true})
-	idn, _ := s.CreateDomain(Domain{Name: "örnek.com", Active: true, SpamAction: SpamJunk})
+	j, err := s.CreateDomain(Domain{Name: "junk.com", Active: true, SpamAction: SpamJunk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateDomain(Domain{Name: "reject.com", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateDomain(Domain{Name: "örnek.com", Active: true, SpamAction: SpamJunk}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.CreateDomainAlias("junk-alias.com", j.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CreateDomainAlias("reject-alias.com", r.ID); err != nil {
 		t.Fatal(err)
 	}
-	_ = idn
 	got, err := s.JunkDomainNames()
 	if err != nil {
 		t.Fatal(err)

@@ -7,4 +7,5 @@ if environment :matches "imap.mailbox" "*" {
 if string "${mailbox}" "Trash" {
   stop;
 }
-pipe :copy "rspamd-learn" ["ham"];
+# :try: a failed learn never fails the IMAP command.
+pipe :try :copy "rspamd-learn" ["ham"];

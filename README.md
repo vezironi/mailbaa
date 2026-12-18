@@ -236,6 +236,33 @@ Limit aşılınca posta `451 4.7.1 Saatlik gönderim limiti aşıldı` ile geri
 çevrilir; istemci daha sonra yeniden dener. Sayaçlar paneli yeniden başlatınca
 kaybolmaz. Panel kapalıyken Postfix postayı limitsiz geçirir (posta durmaz).
 
+## Spam
+
+Gelen her posta Rspamd ile puanlanır:
+
+- **6 ve üstü** puan alan posta her domainde alıcının **Junk** klasörüne
+  konur (Rspamd postaya `X-Spam: Yes` başlığı ekler, Dovecot bunu Junk'a
+  taşır).
+- **15 ve üstü** puan alan postada ne olacağını domain ayarlarındaki
+  **spam eylemi** belirler (domain yöneticileri de değiştirebilir):
+  - **Reddet** (varsayılan): posta SMTP aşamasında `554` ile geri çevrilir.
+  - **Junk klasörüne taşı**: posta reddedilmez, o da Junk'a konur. Bir
+    postanın alıcılarından biri bile böyle bir domaindeyse posta hiç
+    reddedilmez ve bütün alıcılara Junk klasörüne gider.
+- GTUBE test kalıbı her domainde reddedilir (Rspamd bunu domain ayarına
+  bakmadan önce yakalar).
+
+Spam eylemi değişikliği yaklaşık bir dakikada etkinleşir: Rspamd ayarları
+panelden 30 saniyede bir çeker ve son kopyayı kendi diskinde saklar (yeniden
+başlatmada ve panel kapalıyken o kopya kullanılır). Yalnızca ilk kurulumda,
+Rspamd ayarları panelden ilk kez alana kadar geçen birkaç saniyede bütün
+domainler 15 üstünü reddeder.
+
+Kullanıcılar filtreyi kendileri eğitebilir: bir postayı Junk klasörüne
+taşımak onu **spam**, Junk'tan başka bir klasöre (Çöp kutusu hariç) taşımak
+**spam değil** olarak öğretir. Rspamd'nin denetim portu (11334) dışarı açılmaz
+ve yalnızca Dovecot'un sabit adresinden gelen öğretme isteklerini kabul eder.
+
 ## Relay (dış SMTP sunucusu)
 
 **Ayarlar → Relay ayarları** (yalnız süper yönetici) ile giden postaları
