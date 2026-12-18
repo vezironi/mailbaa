@@ -2,6 +2,7 @@ package secret
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -87,5 +88,34 @@ func TestLoadKeyWrongLength(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "tooshort" {
 		t.Fatal("key file must not be overwritten")
+	}
+}
+
+func TestLoadOrCreateKeyRaceKeepsExisting(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "secret.key")
+	winner := bytes.Repeat([]byte{5}, 32)
+	beforeLink = func() {
+		if err := os.WriteFile(p, winner, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { beforeLink = nil }()
+	k, err := LoadOrCreateKey(p)
+	if err != nil || !bytes.Equal(k, winner) {
+		t.Fatalf("got %x, %v; want existing key", k, err)
+	}
+	if b, _ := os.ReadFile(p); !bytes.Equal(b, winner) {
+		t.Fatal("existing key file was modified")
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(p)); len(ents) != 1 {
+		t.Fatalf("temp file left behind: %v", ents)
+	}
+}
+
+func TestOpenShortCiphertext(t *testing.T) {
+	// valid 12-byte nonce but fewer than 16 bytes (the GCM tag) of ciphertext
+	raw := make([]byte, 12+5)
+	if _, err := Open(testKey(), base64.RawURLEncoding.EncodeToString(raw)); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("want ErrDecrypt, got %v", err)
 	}
 }

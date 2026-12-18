@@ -65,3 +65,13 @@ func TestCFTokenLabelValidation(t *testing.T) {
 		t.Fatalf("long: %v", err)
 	}
 }
+
+func TestCFTokenLast4Validation(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAdmin("a1", "password-one-123", "domain", nil)
+	for _, l4 := range []string{"", "abcde"} {
+		if _, err := s.AddCFToken(a.ID, "x", "ENC", l4); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("last4 %q: %v", l4, err)
+		}
+	}
+}

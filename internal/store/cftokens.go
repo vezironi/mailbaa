@@ -19,11 +19,13 @@ type CFToken struct {
 const maxCFLabelRunes = 64
 
 // AddCFToken stores an already-encrypted token for adminID. The label is
-// trimmed and must be 1..64 runes (else ErrInvalidName); last4 comes from
-// the caller.
+// trimmed and must be 1..64 runes and last4 1..4 runes (else ErrInvalidName).
 func (s *Store) AddCFToken(adminID int64, label, tokenEnc, last4 string) (CFToken, error) {
 	label = strings.TrimSpace(label)
 	if label == "" || utf8.RuneCountInString(label) > maxCFLabelRunes {
+		return CFToken{}, ErrInvalidName
+	}
+	if n := utf8.RuneCountInString(last4); n < 1 || n > 4 {
 		return CFToken{}, ErrInvalidName
 	}
 	res, err := s.PanelDB.Exec(`INSERT INTO cf_tokens(admin_id, label, token_enc, last4) VALUES(?,?,?,?)`,
@@ -76,7 +78,11 @@ func (s *Store) DeleteCFToken(id, adminID int64) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil

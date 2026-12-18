@@ -24,11 +24,8 @@ var ErrDecrypt = errors.New("secret: cannot decrypt")
 // the wrong length is an error and is never replaced: regenerating would
 // orphan everything sealed with the old key.
 func LoadOrCreateKey(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
+	b, err := readKey(path)
 	if err == nil {
-		if len(b) != KeySize {
-			return nil, fmt.Errorf("secret key file %s has %d bytes, want %d", path, len(b), KeySize)
-		}
 		return b, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -62,10 +59,50 @@ func LoadOrCreateKey(path string) ([]byte, error) {
 	if err := tmp.Close(); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if beforeLink != nil {
+		beforeLink()
+	}
+	// Link (unlike Rename) fails when path already exists, so a concurrent
+	// creator's key is never replaced.
+	err = os.Link(tmp.Name(), path)
+	if err == nil {
+		return key, nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return readKey(path)
+	}
+	// Hard links unsupported here: fall back to an exclusive create.
+	f, ferr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(ferr, os.ErrExist) {
+		return readKey(path)
+	}
+	if ferr != nil {
 		return nil, err
 	}
+	if _, werr := f.Write(key); werr != nil {
+		f.Close()
+		os.Remove(path)
+		return nil, werr
+	}
+	if cerr := f.Close(); cerr != nil {
+		os.Remove(path)
+		return nil, cerr
+	}
 	return key, nil
+}
+
+// beforeLink is a test seam invoked between key generation and publication.
+var beforeLink func()
+
+func readKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != KeySize {
+		return nil, fmt.Errorf("secret key file %s has %d bytes, want %d", path, len(b), KeySize)
+	}
+	return b, nil
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {
