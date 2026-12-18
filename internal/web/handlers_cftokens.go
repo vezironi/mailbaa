@@ -168,7 +168,9 @@ func (s *Server) providerFor(w http.ResponseWriter, r *http.Request) (dnsProvide
 	}
 	tok, err := secret.Open(s.cfg.SecretKey, sealed)
 	if err != nil {
-		s.serverError(w, r, errors.New("cloudflare token cannot be decrypted"))
+		// secret.key was lost or replaced: only re-adding the token helps.
+		log.Printf("web: cloudflare token %d cannot be decrypted (secret key changed?)", id)
+		s.httpError(w, r, http.StatusUnprocessableEntity, "error.cf_token_undecryptable")
 		return nil, 0, false
 	}
 	return s.cfg.NewCF(string(tok)), id, true

@@ -247,6 +247,7 @@
   "settings.saved": "Kaydedildi.",
   "settings.dns_title": "Sunucu adının DNS kayıtları (A/AAAA)",
   "settings.dns_intro": "Sunucu adı bu IP adreslerine yönlenmeli. Cloudflare ile otomatik ekleyebilir ya da elle girebilirsiniz.",
+  "error.cf_token_undecryptable": "Bu token çözülemedi; silip yeniden ekleyin.",
   "error.cf_token_invalid": "Cloudflare bu token'ı kabul etmedi. Token'ı doğru kopyaladığınızdan ve etkin olduğundan emin olun.",
   "error.cf_label_invalid": "Etiket 1 ile 64 karakter arasında olmalı.",
   "error.cf_unreachable": "Cloudflare'e ulaşılamadı. Biraz sonra tekrar deneyin.",
