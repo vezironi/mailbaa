@@ -1,0 +1,30 @@
+{{define "title"}}{{t .Lang "domains.title"}}{{end}}
+{{define "content"}}
+<div class="head">
+  <h1>{{t .Lang "domains.title"}}</h1>
+  {{if .Data.CanCreate}}<a class="button" href="/domains/new">{{t .Lang "domains.new"}}</a>{{end}}
+</div>
+{{with .Data.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
+{{if .Data.Domains}}
+<table>
+  <thead><tr>
+    <th>{{t .Lang "domains.col_name"}}</th>
+    <th>{{t .Lang "domains.col_mailboxes"}}</th>
+    <th>{{t .Lang "domains.col_quota"}}</th>
+    <th>{{t .Lang "domains.col_status"}}</th>
+  </tr></thead>
+  <tbody>
+  {{range .Data.Domains}}
+  <tr>
+    <td><a href="/domains/{{.Domain.ID}}">{{.Domain.DisplayName}}</a></td>
+    <td>{{.Mailboxes}}{{if .Domain.MaxMailboxes}} / {{.Domain.MaxMailboxes}}{{end}}</td>
+    <td>{{mib .Quota}} MiB{{if .Domain.MaxTotalQuota}} / {{mib .Domain.MaxTotalQuota}} MiB{{end}}</td>
+    <td>{{if .Domain.Active}}{{t $.Lang "common.active"}}{{else}}{{t $.Lang "common.inactive"}}{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="muted">{{t .Lang "domains.empty"}}</p>
+{{end}}
+{{end}}

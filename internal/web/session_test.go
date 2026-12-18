@@ -37,6 +37,7 @@ type env struct {
 	st    *store.Store
 	h     http.Handler
 	clock *testClock
+	dkim  string // DKIM output directory
 }
 
 func newEnv(t *testing.T) *env {
@@ -54,8 +55,9 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	clk := &testClock{t: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
-	h := New(Config{DB: d, DKIMDir: t.TempDir(), Now: clk.Now})
-	return &env{t: t, db: d, st: st, h: h, clock: clk}
+	dkimDir := t.TempDir()
+	h := New(Config{DB: d, DKIMDir: dkimDir, Now: clk.Now})
+	return &env{t: t, db: d, st: st, h: h, clock: clk, dkim: dkimDir}
 }
 
 func (e *env) do(req *http.Request) *http.Response {

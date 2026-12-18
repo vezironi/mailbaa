@@ -75,8 +75,26 @@ func (s *Server) routes() {
 	s.root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	s.root.Handle("/", s.withSession(s.requireCSRF(s.app)))
 
-	s.app.HandleFunc("GET /{$}", s.handleHome)
 	s.app.HandleFunc("POST /logout", s.handleLogout)
+
+	// Domains, mailboxes, aliases (handlers_*.go). Every handler checks the
+	// principal's domain scope itself; see handlers_common.go.
+	s.app.HandleFunc("GET /{$}", s.handleDomains)
+	s.app.HandleFunc("GET /domains/new", s.handleDomainNew)
+	s.app.HandleFunc("POST /domains", s.handleDomainCreate)
+	s.app.HandleFunc("GET /domains/{id}", s.handleDomain)
+	s.app.HandleFunc("POST /domains/{id}", s.handleDomainUpdate)
+	s.app.HandleFunc("POST /domains/{id}/delete", s.handleDomainDelete)
+	s.app.HandleFunc("POST /domains/{id}/mailboxes", s.handleMailboxCreate)
+	s.app.HandleFunc("GET /mailboxes/{id}", s.handleMailbox)
+	s.app.HandleFunc("POST /mailboxes/{id}", s.handleMailboxUpdate)
+	s.app.HandleFunc("POST /mailboxes/{id}/password", s.handleMailboxPassword)
+	s.app.HandleFunc("POST /mailboxes/{id}/forwarding", s.handleMailboxForwarding)
+	s.app.HandleFunc("POST /mailboxes/{id}/delete", s.handleMailboxDelete)
+	s.app.HandleFunc("POST /domains/{id}/aliases", s.handleAliasCreate)
+	s.app.HandleFunc("POST /aliases/{id}/delete", s.handleAliasDelete)
+	s.app.HandleFunc("POST /domains/{id}/domain-aliases", s.handleDomainAliasCreate)
+	s.app.HandleFunc("POST /domain-aliases/{id}/delete", s.handleDomainAliasDelete)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +107,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func mustParseTemplates() map[string]*template.Template {
-	funcs := template.FuncMap{"t": i18n.T}
+	funcs := template.FuncMap{"t": i18n.T, "mib": mib, "uaddr": uaddr}
 	pages, err := fs.Glob(templateFS, "templates/*.html")
 	if err != nil {
 		panic(err)
@@ -155,8 +173,4 @@ func (s *Server) httpError(w http.ResponseWriter, r *http.Request, status int, k
 func (s *Server) serverError(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("web: %s %s: %v", r.Method, r.URL.Path, err)
 	s.httpError(w, r, http.StatusInternalServerError, "error.internal")
-}
-
-func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, http.StatusOK, "home", nil)
 }

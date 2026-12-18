@@ -1,0 +1,55 @@
+{{define "title"}}{{uaddr .Data.Mailbox.Address}}{{end}}
+{{define "content"}}
+{{$m := .Data.Mailbox}}
+<p><a href="/domains/{{$m.DomainID}}">{{t .Lang "mailbox.back" .Data.Domain.DisplayName}}</a></p>
+<h1>{{uaddr $m.Address}}</h1>
+{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+
+<section>
+  <h2>{{t .Lang "mailbox.settings"}}</h2>
+  <form method="post" action="/mailboxes/{{$m.ID}}" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="display_name">{{t .Lang "mailbox.display_name"}}</label>
+    <input id="display_name" name="display_name" value="{{$m.DisplayName}}">
+    <label for="quota">{{t .Lang "mailbox.quota_mib"}}</label>
+    <input id="quota" name="quota" inputmode="numeric" value="{{.Data.Quota}}">
+    <label for="active">{{t .Lang "common.status"}}</label>
+    <select id="active" name="active">
+      <option value="1"{{if $m.Active}} selected{{end}}>{{t .Lang "common.active"}}</option>
+      <option value="0"{{if not $m.Active}} selected{{end}}>{{t .Lang "common.inactive"}}</option>
+    </select>
+    <button type="submit">{{t .Lang "common.save"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "mailbox.password_title"}}</h2>
+  <form method="post" action="/mailboxes/{{$m.ID}}/password" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="password">{{t .Lang "mailbox.new_password"}}</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+    <button type="submit">{{t .Lang "mailbox.set_password"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "mailbox.forwarding"}}</h2>
+  <form method="post" action="/mailboxes/{{$m.ID}}/forwarding" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="targets">{{t .Lang "mailbox.forward_to"}}</label>
+    <textarea id="targets" name="targets" rows="3">{{.Data.Forward}}</textarea>
+    <p class="muted">{{t .Lang "mailbox.forward_hint"}}</p>
+    <label class="check"><input type="checkbox" name="keep_copy"{{if .Data.KeepCopy}} checked{{end}}> {{t .Lang "mailbox.keep_copy"}}</label>
+    <button type="submit">{{t .Lang "common.save"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "mailbox.delete_title"}}</h2>
+  <p class="muted">{{t .Lang "mailbox.delete_hint"}}</p>
+  <form method="post" action="/mailboxes/{{$m.ID}}/delete">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger">{{t .Lang "mailbox.delete"}}</button>
+  </form>
+</section>
+{{end}}
