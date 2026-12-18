@@ -276,8 +276,15 @@ func (s *Server) handleProxyCert(w http.ResponseWriter, r *http.Request) {
 		}
 		if id, err := strconv.ParseInt(strings.TrimSpace(cur), 10, 64); err == nil {
 			a, _ := adminFrom(r)
-			if _, err := s.store.CFTokenSealed(id, a.ID); errors.Is(err, store.ErrNotFound) {
+			_, err := s.store.CFTokenSealed(id, a.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				// Another admin's (or a dangling) choice: kept; the
+				// settings page offers the clear box for it.
 				redirect(w, r, "/settings?saved=1")
+				return
+			}
+			if err != nil {
+				s.serverError(w, r, err)
 				return
 			}
 		}

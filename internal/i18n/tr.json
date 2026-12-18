@@ -251,6 +251,8 @@
   "proxy.cert_manual_option": "Hiçbiri — sertifika dosyalarını elle koyacağım",
   "proxy.cert_token_other": "Şu an başka bir süper yöneticinin token'ı (#%d) seçili. \"Hiçbiri\" ile kaydetmek onu değiştirmez; kendi token'ınızı seçerseniz o kullanılır.",
   "proxy.cert_token_clear": "Diğer yöneticinin token'ını kaldır (sertifika dosyalarını elle koyacağım)",
+  "proxy.cert_token_dangling": "Geçersiz seçim: seçili Cloudflare token'ı (#%d) silinmiş ya da sahibi artık aktif bir süper yönetici değil; sertifika DNS-01 ile alınamaz. Kendi token'ınızı seçin ya da aşağıdaki kutuyla seçimi kaldırın.",
+  "proxy.cert_token_clear_dangling": "Geçersiz seçimi kaldır (sertifika dosyalarını elle koyacağım)",
   "proxy.cert_token_invalid": "Bu token sizin değil ya da artık yok. Yalnızca kendi Cloudflare token'larınızdan birini seçebilirsiniz.",
   "proxy.cert_dns01_hint": "DNS-01 seçiliyken sertifika alınırken ve yenilenirken Cloudflare'de yalnızca geçici _acme-challenge TXT kayıtları eklenip silinir; başka kayda dokunulmaz.",
   "proxy.cert_manual_hint": "Elle: ön taraftaki web sunucusunun sertifikasını (ör. certbot'un /etc/letsencrypt/live/<sunucu adı>/ dizini) %s içine fullchain.pem ve privkey.pem olarak kopyalayın ve paneli yeniden başlatın (README, Proxy modu). Sertifika yenilendikçe kopyalamayı tekrarlayın.",

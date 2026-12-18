@@ -33,6 +33,8 @@
     </select>
     {{if $p.ProxyTokenOther}}<p class="muted">{{t .Lang "proxy.cert_token_other" $p.ProxyTokenID}}</p>
     <label><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear"}}</label>{{end}}
+    {{if $p.ProxyTokenDangling}}<p class="warn" role="status">{{t .Lang "proxy.cert_token_dangling" $p.ProxyTokenID}}</p>
+    <label><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear_dangling"}}</label>{{end}}
     <button type="submit">{{t .Lang "common.save"}}</button>
   </form>
   {{if not $p.Tokens}}<p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>{{end}}

@@ -28,7 +28,10 @@ type settingsPage struct {
 	Proxy           bool
 	ProxyTokenID    int64
 	ProxyTokenOther bool
-	CertsDir        string
+	// ProxyTokenDangling: the chosen token no longer exists or its owner is
+	// not an active super admin (it is not used; it can be cleared).
+	ProxyTokenDangling bool
+	CertsDir           string
 }
 
 // parseIPv4 accepts a dotted IPv4 address only ("" is allowed).
@@ -154,6 +157,14 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 				if t.ID == id {
 					page.ProxyTokenOther = false
 				}
+			}
+			// Deleted token, or its owner no longer an active super
+			// admin: an invalid choice, not another admin's token.
+			if _, err := s.store.CFTokenSuperOwner(id); errors.Is(err, store.ErrNotFound) {
+				page.ProxyTokenOther, page.ProxyTokenDangling = false, true
+			} else if err != nil {
+				s.serverError(w, r, err)
+				return
 			}
 		}
 	}

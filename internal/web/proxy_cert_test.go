@@ -156,3 +156,74 @@ func TestProxyCertOtherAdminsTokenKept(t *testing.T) {
 		t.Fatalf("after clear: %v", err)
 	}
 }
+
+// The keep branch ("none" saved while another admin's token is chosen)
+// never clears the setting on a database error: that is a 500.
+func TestProxyCertKeepBranchDBError(t *testing.T) {
+	changed := 0
+	e := newProxyEnv(t, &changed)
+	if _, err := e.st.CreateAdmin("admin2", "password123", "super", nil); err != nil {
+		t.Fatal(err)
+	}
+	s1 := e.loginAs("admin")
+	id := e.addToken(s1, "cf-super", superToken)
+	expectStatus(t, e.post(s1, "/settings/proxy-cert", url.Values{"token_id": {strconv.FormatInt(id, 10)}}), http.StatusSeeOther, "choose")
+	s2 := e.loginAs("admin2")
+	if _, err := e.pdb.Exec(`ALTER TABLE cf_tokens RENAME TO cf_tokens_gone`); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, e.post(s2, "/settings/proxy-cert", url.Values{"token_id": {""}}), http.StatusInternalServerError, "keep with a DB error")
+	if v, _ := e.st.GetSetting(ProxyCertTokenSetting); v != strconv.FormatInt(id, 10) {
+		t.Fatalf("setting after a DB error = %q, want it kept", v)
+	}
+}
+
+// A dangling choice (token deleted, or its owner no longer an active super
+// admin) is shown as an invalid choice, not as another admin's token, and
+// the clear checkbox removes it.
+func TestProxyCertDanglingChoice(t *testing.T) {
+	changed := 0
+	e := newProxyEnv(t, &changed)
+	if _, err := e.st.CreateAdmin("admin2", "password123", "super", nil); err != nil {
+		t.Fatal(err)
+	}
+	s1 := e.loginAs("admin")
+	id := e.addToken(s1, "cf-super", superToken)
+	expectStatus(t, e.post(s1, "/settings/proxy-cert", url.Values{"token_id": {strconv.FormatInt(id, 10)}}), http.StatusSeeOther, "choose")
+	s2 := e.loginAs("admin2")
+	invalid := tr("proxy.cert_token_dangling", id)
+	other := tr("proxy.cert_token_other", id)
+
+	// Owner demoted: invalid for admin2.
+	if _, err := e.pdb.Exec(`UPDATE admins SET role='domain' WHERE username='admin'`); err != nil {
+		t.Fatal(err)
+	}
+	page := expectStatus(t, e.get("/settings", s2.c), http.StatusOK, "settings, owner demoted")
+	if !strings.Contains(page, invalid) || strings.Contains(page, other) || !strings.Contains(page, `name="clear"`) {
+		t.Fatalf("demoted owner's token not shown as invalid with a clear box:\n%s", page)
+	}
+	if _, err := e.pdb.Exec(`UPDATE admins SET role='super' WHERE username='admin'`); err != nil {
+		t.Fatal(err)
+	}
+	page = expectStatus(t, e.get("/settings", s2.c), http.StatusOK, "settings, owner super")
+	if strings.Contains(page, invalid) || !strings.Contains(page, other) {
+		t.Fatalf("valid other admin's token shown as invalid:\n%s", page)
+	}
+
+	// Token deleted: invalid for its former owner too.
+	if _, err := e.pdb.Exec(`DELETE FROM cf_tokens WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	page = expectStatus(t, e.get("/settings", s1.c), http.StatusOK, "settings, token deleted")
+	if !strings.Contains(page, invalid) || !strings.Contains(page, `name="clear"`) {
+		t.Fatalf("deleted token not shown as invalid with a clear box:\n%s", page)
+	}
+	expectStatus(t, e.post(s1, "/settings/proxy-cert", url.Values{"token_id": {""}, "clear": {"1"}}), http.StatusSeeOther, "clear dangling")
+	if v, _ := e.st.GetSetting(ProxyCertTokenSetting); v != "" {
+		t.Fatalf("setting after clear = %q", v)
+	}
+	page = expectStatus(t, e.get("/settings", s1.c), http.StatusOK, "settings after clear")
+	if strings.Contains(page, invalid) {
+		t.Fatal("still shown as invalid after clear")
+	}
+}
