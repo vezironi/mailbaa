@@ -24,6 +24,11 @@ services:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
       MAILBAA_ACME: ${MAILBAA_ACME:-true}
       MAILBAA_ACME_EMAIL: ${MAILBAA_ACME_EMAIL:-}
+      # Public IP(s) used until saved in Settings; comma or space separated.
+      MAILBAA_PUBLIC_IP: ${MAILBAA_PUBLIC_IP:-}
+      # DNS server for the health check, DKIM activation and the extra
+      # certificates (e.g. 1.1.1.1:53); empty = the system resolver.
+      MAILBAA_DNS_SERVER: ${MAILBAA_DNS_SERVER:-}
     # Lets the unprivileged panel (UID 5002) bind :80/:443 in its namespace.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
