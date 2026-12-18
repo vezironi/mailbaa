@@ -38,24 +38,43 @@ func (l *loginLimiter) prune(ip string, now time.Time) []time.Time {
 	return ts
 }
 
-// blocked reports whether ip has used up its failed attempts.
-func (l *loginLimiter) blocked(ip string, now time.Time) bool {
+// reserve atomically claims an attempt slot for ip: it returns false when
+// the failure budget is used up, otherwise records a pending failure at now.
+// Callers must release the slot unless the attempt actually failed, so only
+// failed logins count while parallel requests cannot overshoot the cap.
+func (l *loginLimiter) reserve(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.prune(ip, now)) >= l.max
-}
-
-// fail records a failed attempt.
-func (l *loginLimiter) fail(ip string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.fails[ip] = append(l.prune(ip, now), now)
+	ts := l.prune(ip, now)
+	if len(ts) >= l.max {
+		return false
+	}
+	l.fails[ip] = append(ts, now)
 	l.ops++
 	if l.ops%256 == 0 { // bound memory: sweep idle entries
 		for k := range l.fails {
 			l.prune(k, now)
 		}
 	}
+	return true
+}
+
+// release gives back a slot taken by reserve at the given time.
+func (l *loginLimiter) release(ip string, at time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ts := l.fails[ip]
+	for i := len(ts) - 1; i >= 0; i-- {
+		if ts[i].Equal(at) {
+			ts = append(ts[:i], ts[i+1:]...)
+			break
+		}
+	}
+	if len(ts) == 0 {
+		delete(l.fails, ip)
+		return
+	}
+	l.fails[ip] = ts
 }
 
 // clientIP is the TCP peer address; proxy headers are not trusted.

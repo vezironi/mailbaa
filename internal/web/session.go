@@ -201,11 +201,17 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if s.limiter.blocked(ip, s.now()) {
+	ip, at := clientIP(r), s.now()
+	if !s.limiter.reserve(ip, at) {
 		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
 		return
 	}
+	failed := false
+	defer func() {
+		if !failed {
+			s.limiter.release(ip, at)
+		}
+	}()
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	c, err := r.Cookie(loginCSRFCookie)
 	if err != nil || c.Value == "" || !tokensEqual(c.Value, r.PostFormValue("csrf")) {
@@ -215,7 +221,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	username := r.PostFormValue("username")
 	a, err := s.store.CheckAdminLogin(username, r.PostFormValue("password"))
 	if errors.Is(err, store.ErrNotFound) {
-		s.limiter.fail(ip, s.now())
+		failed = true // keep the reserved slot: this counts as a failed attempt
 		r = withCSRF(r, c.Value)
 		s.render(w, r, http.StatusOK, "login", loginData{Username: username, Error: true})
 		return

@@ -406,3 +406,59 @@ func TestI18nFallback(t *testing.T) {
 		t.Fatalf("args: %q", got)
 	}
 }
+
+func TestLoginRateLimitConcurrent(t *testing.T) {
+	e := newEnv(t)
+	c, tok := e.loginForm()
+	ip := "198.51.100.20:4000"
+	const n = 30
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f := url.Values{"username": {"admin"}, "password": {"wrong"}, "csrf": {tok}}
+			req := httptest.NewRequest("POST", "/login", strings.NewReader(f.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.AddCookie(c)
+			req.RemoteAddr = ip
+			codes <- e.do(req).StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	ok, limited := 0, 0
+	for code := range codes {
+		switch code {
+		case 200:
+			ok++
+		case http.StatusTooManyRequests:
+			limited++
+		default:
+			t.Errorf("unexpected status %d", code)
+		}
+	}
+	if ok > 10 || ok+limited != n {
+		t.Fatalf("200=%d 429=%d, want at most 10 failures processed", ok, limited)
+	}
+}
+
+func TestSuccessfulLoginDoesNotConsumeBudget(t *testing.T) {
+	e := newEnv(t)
+	ip := "198.51.100.30:4000"
+	for i := 0; i < 9; i++ {
+		e.postLogin("admin", "wrong", ip)
+	}
+	for i := 0; i < 3; i++ {
+		if res := e.postLogin("admin", "password123", ip); res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("success %d: %d", i, res.StatusCode)
+		}
+	}
+	if res := e.postLogin("admin", "wrong", ip); res.StatusCode != 200 {
+		t.Fatalf("10th failure: %d", res.StatusCode)
+	}
+	if res := e.postLogin("admin", "password123", ip); res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("after 10 failures: %d", res.StatusCode)
+	}
+}
