@@ -258,3 +258,28 @@ func TestHTTP80ServesAutoconfigOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareWarnsOnCFAPIBaseOverride(t *testing.T) {
+	dir := t.TempDir()
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
+	t.Setenv("MAILBAA_CF_API_BASE", "")
+	var out bytes.Buffer
+	_, _, closeFn, err := prepare(cfg, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFn()
+	if strings.Contains(out.String(), "MAILBAA_CF_API_BASE") {
+		t.Fatalf("warning without override:\n%s", out.String())
+	}
+	t.Setenv("MAILBAA_CF_API_BASE", "http://cfmock:8080/client/v4")
+	out.Reset()
+	_, _, closeFn, err = prepare(cfg, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFn()
+	if !strings.Contains(out.String(), "WARNING: MAILBAA_CF_API_BASE is set") || !strings.Contains(out.String(), "http://cfmock:8080/client/v4") {
+		t.Fatalf("no override warning:\n%s", out.String())
+	}
+}

@@ -170,6 +170,9 @@ type serveConfig struct {
 	Hostname            string
 	ACME, ACMEStaging   bool
 	ACMEEmail           string
+	// OnDomainsChanged is passed to web.Config (not a flag): runServe
+	// points it at the extra certificate manager's Nudge.
+	OnDomainsChanged func()
 }
 
 // prepare runs migrations, records the hostname, writes the DKIM files,
@@ -218,9 +221,14 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		fmt.Fprintln(out, "no admin account yet; create the first super admin with:")
 		io.WriteString(out, "  "+firstAdminHint+"\n")
 	}
+	if base := strings.TrimSpace(os.Getenv("MAILBAA_CF_API_BASE")); base != "" {
+		// Test-only override: stored Cloudflare tokens are sent to this URL.
+		fmt.Fprintf(out, "WARNING: MAILBAA_CF_API_BASE is set; Cloudflare API calls (and the stored API tokens) go to %s instead of api.cloudflare.com. Unset it outside tests.\n", base)
+	}
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
-		DefaultPublicIP: os.Getenv("MAILBAA_PUBLIC_IP"),
-		Resolver:        dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER"))})
+		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
+		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
+		OnDomainsChanged: cfg.OnDomainsChanged})
 	return h, st, closeDBs, nil
 }
 
@@ -317,6 +325,9 @@ func runServe(args []string, stdout io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	// extra is set below (it needs the store) before any request is served.
+	var extra *tlscert.ExtraManager
+	cfg.OnDomainsChanged = func() { extra.Nudge() }
 	h, st, closeDB, err := prepare(cfg, stdout)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
@@ -327,7 +338,6 @@ func runServe(args []string, stdout io.Writer) int {
 
 	logf := func(format string, a ...any) { fmt.Fprintf(stdout, format+"\n", a...) }
 	var mgr *tlscert.Manager
-	var extra *tlscert.ExtraManager
 	var challenge http.Handler
 	if cfg.ACME {
 		mgr = &tlscert.Manager{
