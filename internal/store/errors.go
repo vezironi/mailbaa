@@ -19,4 +19,7 @@ var (
 	ErrInvalidName    = errors.New("invalid username")
 	// ErrInvalidSpamAction is a spam action other than SpamReject/SpamJunk.
 	ErrInvalidSpamAction = errors.New("invalid spam action")
+	// ErrTooManyForwards is a forwarding with more than MaxForwardTargets
+	// targets (ruling R41).
+	ErrTooManyForwards = errors.New("too many forwarding targets")
 )

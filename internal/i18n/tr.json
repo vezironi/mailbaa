@@ -64,7 +64,7 @@
   "mailbox.set_password": "Şifreyi değiştir",
   "mailbox.forwarding": "Yönlendirme",
   "mailbox.forward_to": "Yönlendirilecek adresler",
-  "mailbox.forward_hint": "Adresleri virgül veya satır ile ayırın. Boş bırakırsanız yönlendirme kaldırılır.",
+  "mailbox.forward_hint": "Adresleri virgül veya satır ile ayırın (en fazla 5). Boş bırakırsanız yönlendirme kaldırılır.",
   "mailbox.keep_copy": "Bu kutuda da bir kopya tut",
   "mailbox.delete_title": "Kutuyu sil",
   "mailbox.delete_hint": "Kutu silinir; mailler 7 gün çöp kutusunda tutulur, sonra kalıcı olarak silinir.",
@@ -124,6 +124,7 @@
   "error.invalid_role": "Geçersiz rol.",
   "error.invalid_number": "Sayı alanlarına 0 veya pozitif bir tam sayı girin.",
   "error.invalid_spam_action": "Geçersiz spam eylemi.",
+  "error.too_many_forwards": "En fazla 5 yönlendirme adresi girilebilir. Daha fazlası için yöneticinin bir takma ad (alias) oluşturması gerekir.",
 
   "layout.cftokens": "Cloudflare",
   "layout.settings": "Ayarlar",

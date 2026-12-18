@@ -198,3 +198,21 @@ func TestDomainAliasNameCannotBeExistingDomain(t *testing.T) {
 		t.Fatalf("delete twice: %v", err)
 	}
 }
+
+// Ruling R41: at most MaxForwardTargets forwarding targets per mailbox
+// (the kept copy and the mailbox itself do not count).
+func TestForwardingTargetCap(t *testing.T) {
+	s := newTestStore(t)
+	d := mkDomain(t, s, Domain{})
+	m := mkMailbox(t, s, d.ID, "ali")
+	five := []string{"a@x.com", "b@x.com", "c@x.com", "d@x.com", "e@x.com"}
+	if err := s.SetForwarding(m.ID, append(five, "ali@ornek.com", "A@x.com"), true); err != nil {
+		t.Fatalf("5 targets (+ self, + duplicate): %v", err)
+	}
+	if err := s.SetForwarding(m.ID, append(five, "f@x.com"), false); !errors.Is(err, ErrTooManyForwards) {
+		t.Fatalf("6 targets: %v, want ErrTooManyForwards", err)
+	}
+	if got := aliasMap(t, s, "ali@ornek.com"); !reflect.DeepEqual(got, []string{"ali@ornek.com,a@x.com,b@x.com,c@x.com,d@x.com,e@x.com"}) {
+		t.Fatalf("rejected change was stored: %v", got)
+	}
+}

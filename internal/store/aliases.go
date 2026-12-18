@@ -116,9 +116,15 @@ func (s *Store) CreateAlias(domainID int64, source string, gotos []string) (Alia
 	return Alias{ID: id, DomainID: domainID, Source: src, Goto: targets, Active: true}, nil
 }
 
+// MaxForwardTargets caps a mailbox's forwarding targets (ruling R41; the
+// mailbox itself, kept as a copy, does not count). More targets need an
+// alias made by an admin.
+const MaxForwardTargets = 5
+
 // SetForwarding forwards a mailbox's mail to targets through an alias whose
 // source is the mailbox address. With keepCopy the mailbox itself stays in
-// goto. Empty targets remove the forwarding.
+// goto. Empty targets remove the forwarding. More than MaxForwardTargets
+// distinct targets other than the mailbox is ErrTooManyForwards.
 func (s *Store) SetForwarding(mailboxID int64, targets []string, keepCopy bool) error {
 	var gotos []string
 	if len(targets) > 0 {
@@ -152,10 +158,15 @@ func (s *Store) SetForwarding(mailboxID int64, targets []string, keepCopy bool) 
 	if keepCopy {
 		list = append(list, addr)
 	}
+	n := 0
 	for _, g := range gotos {
 		if g != addr {
 			list = append(list, g)
+			n++
 		}
+	}
+	if n > MaxForwardTargets {
+		return ErrTooManyForwards
 	}
 	if len(list) == 0 { // only target was the mailbox itself
 		list = append(list, addr)

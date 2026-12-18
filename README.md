@@ -331,6 +331,14 @@ taşımak onu **spam**, Junk'tan başka bir klasöre (Çöp kutusu hariç) taş�
 **spam değil** olarak öğretir. Rspamd'nin denetim portu (11334) dışarı açılmaz
 ve yalnızca Dovecot'un sabit adresinden gelen öğretme isteklerini kabul eder.
 
+**Yönlendirmeler.** Bir posta kutusu en fazla 5 adrese yönlendirilebilir
+(yönetici sayfasında da `/me`'de de; kutunun kendisinde kopya tutmak
+sayılmaz). Daha fazlası gerekirse yönetici bir takma ad (alias) oluşturur.
+Yönlendirme, domainin spam kurallarının kutuya bıraktığı her postayı
+gönderir: spam eylemi **Junk klasörüne taşı** olan bir domainde yüksek puanlı
+(Junk'a giden) postalar da yönlendirilir ve bu, sunucunuzun dışarıdaki
+itibarını etkileyebilir. Yönlendirmeler spam'e karşı ayrıca süzülmez.
+
 ## Relay (dış SMTP sunucusu)
 
 **Ayarlar → Relay ayarları** (yalnız süper yönetici) ile giden postaları

@@ -95,6 +95,8 @@ func userErrorKey(err error) (key string, ok bool) {
 		return "error.invalid_number", true
 	case errors.Is(err, store.ErrInvalidSpamAction):
 		return "error.invalid_spam_action", true
+	case errors.Is(err, store.ErrTooManyForwards):
+		return "error.too_many_forwards", true
 	}
 	return "", false
 }
