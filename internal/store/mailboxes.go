@@ -1,0 +1,234 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"regexp"
+	"strings"
+
+	"mailbaa/internal/passwd"
+)
+
+// Mailbox is a virtual mailbox. Address is local_part@domain (punycode).
+type Mailbox struct {
+	ID, DomainID       int64
+	LocalPart, Address string
+	DisplayName        string
+	Quota              int64
+	Active             bool
+}
+
+var localPartRe = regexp.MustCompile(`^[a-z0-9._+-]{1,64}$`)
+
+func normalizeLocal(in string) (string, error) {
+	lp := strings.ToLower(strings.TrimSpace(in))
+	if !localPartRe.MatchString(lp) || lp[0] == '.' || lp[len(lp)-1] == '.' {
+		return "", ErrInvalidAddress
+	}
+	return lp, nil
+}
+
+// ParseAddress splits and normalizes "local@domain": the local part is
+// lowercased and validated, the domain is converted to punycode.
+func ParseAddress(in string) (local, domain string, err error) {
+	parts := strings.Split(strings.TrimSpace(in), "@")
+	if len(parts) != 2 {
+		return "", "", ErrInvalidAddress
+	}
+	if local, err = normalizeLocal(parts[0]); err != nil {
+		return "", "", err
+	}
+	if domain, _, err = NormalizeDomain(parts[1]); err != nil {
+		return "", "", ErrInvalidAddress
+	}
+	return local, domain, nil
+}
+
+const mailboxSelect = `SELECT m.id, m.domain_id, m.local_part, m.local_part || '@' || d.name,
+	COALESCE(m.display_name, ''), m.quota, m.active
+	FROM mailboxes m JOIN domains d ON d.id = m.domain_id`
+
+func scanMailbox(r scanner) (Mailbox, error) {
+	var m Mailbox
+	var active int
+	if err := r.Scan(&m.ID, &m.DomainID, &m.LocalPart, &m.Address, &m.DisplayName, &m.Quota, &active); err != nil {
+		return Mailbox{}, err
+	}
+	m.Active = active != 0
+	return m, nil
+}
+
+// checkQuota enforces the domain's per-mailbox and total quota limits. The
+// mailbox excludeID (0 for none) is left out of the total.
+func checkQuota(tx *sql.Tx, d Domain, quota, excludeID int64) error {
+	if d.MaxMailboxQuota > 0 && quota > d.MaxMailboxQuota {
+		return ErrLimitExceeded
+	}
+	if d.MaxTotalQuota > 0 {
+		var sum int64
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(quota),0) FROM mailboxes WHERE domain_id=? AND id<>?`,
+			d.ID, excludeID).Scan(&sum); err != nil {
+			return err
+		}
+		if sum+quota > d.MaxTotalQuota {
+			return ErrLimitExceeded
+		}
+	}
+	return nil
+}
+
+func txDomain(tx *sql.Tx, id int64) (Domain, error) {
+	d, err := scanDomain(tx.QueryRow(`SELECT `+domainCols+` FROM domains WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Domain{}, ErrNotFound
+	}
+	return d, err
+}
+
+// CreateMailbox adds a mailbox after enforcing the domain limits, all in one
+// transaction. quota 0 means the domain's default quota. Password errors
+// (passwd.ErrTooShort / ErrTooLong) are returned unwrapped.
+func (s *Store) CreateMailbox(domainID int64, localPart, password, displayName string, quota int64) (Mailbox, error) {
+	lp, err := normalizeLocal(localPart)
+	if err != nil {
+		return Mailbox{}, err
+	}
+	hash, err := passwd.Hash(password)
+	if err != nil {
+		return Mailbox{}, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return Mailbox{}, err
+	}
+	defer tx.Rollback()
+	d, err := txDomain(tx, domainID)
+	if err != nil {
+		return Mailbox{}, err
+	}
+	if quota <= 0 {
+		quota = d.DefaultQuota
+	}
+	if d.MaxMailboxes > 0 {
+		var n int64
+		if err := tx.QueryRow(`SELECT count(*) FROM mailboxes WHERE domain_id=?`, domainID).Scan(&n); err != nil {
+			return Mailbox{}, err
+		}
+		if n >= d.MaxMailboxes {
+			return Mailbox{}, ErrLimitExceeded
+		}
+	}
+	if err := checkQuota(tx, d, quota, 0); err != nil {
+		return Mailbox{}, err
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM aliases WHERE source=?`, lp+"@"+d.Name).Scan(&n); err != nil {
+		return Mailbox{}, err
+	}
+	if n > 0 {
+		return Mailbox{}, ErrExists
+	}
+	res, err := tx.Exec(`INSERT INTO mailboxes(domain_id, local_part, password_hash, quota, display_name, active)
+		VALUES(?,?,?,?,?,1)`, domainID, lp, hash, quota, displayName)
+	if err != nil {
+		if isUnique(err) {
+			return Mailbox{}, ErrExists
+		}
+		return Mailbox{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Mailbox{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Mailbox{}, err
+	}
+	return s.GetMailbox(id)
+}
+
+// GetMailbox returns a mailbox by id or ErrNotFound.
+func (s *Store) GetMailbox(id int64) (Mailbox, error) {
+	m, err := scanMailbox(s.DB.QueryRow(mailboxSelect+` WHERE m.id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Mailbox{}, ErrNotFound
+	}
+	return m, err
+}
+
+// ListMailboxes returns the mailboxes of a domain ordered by local part.
+func (s *Store) ListMailboxes(domainID int64) ([]Mailbox, error) {
+	rows, err := s.DB.Query(mailboxSelect+` WHERE m.domain_id=? ORDER BY m.local_part`, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Mailbox{}
+	for rows.Next() {
+		m, err := scanMailbox(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// UpdateMailbox changes display name, quota (0 = domain default) and active,
+// re-checking the domain quota limits.
+func (s *Store) UpdateMailbox(m Mailbox) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var domainID int64
+	if err := tx.QueryRow(`SELECT domain_id FROM mailboxes WHERE id=?`, m.ID).Scan(&domainID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	d, err := txDomain(tx, domainID)
+	if err != nil {
+		return err
+	}
+	if m.Quota <= 0 {
+		m.Quota = d.DefaultQuota
+	}
+	if err := checkQuota(tx, d, m.Quota, m.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE mailboxes SET display_name=?, quota=?, active=? WHERE id=?`,
+		m.DisplayName, m.Quota, b2i(m.Active), m.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetMailboxPassword replaces the password hash.
+func (s *Store) SetMailboxPassword(id int64, password string) error {
+	hash, err := passwd.Hash(password)
+	if err != nil {
+		return err
+	}
+	res, err := s.DB.Exec(`UPDATE mailboxes SET password_hash=? WHERE id=?`, hash, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteMailbox removes the DB record only; the Maildir stays on disk.
+func (s *Store) DeleteMailbox(id int64) error {
+	res, err := s.DB.Exec(`DELETE FROM mailboxes WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

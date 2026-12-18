@@ -12,15 +12,22 @@ const (
 	scheme    = "{BLF-CRYPT}"
 	cost      = 10
 	minLength = 8
+	maxBytes  = 72 // bcrypt silently ignores anything beyond this
 )
 
 // ErrTooShort is returned when a password has fewer than 8 characters.
 var ErrTooShort = errors.New("password too short")
 
+// ErrTooLong is returned when a password exceeds bcrypt's 72-byte limit.
+var ErrTooLong = errors.New("password too long")
+
 // Hash returns "{BLF-CRYPT}$2y$10$..." for the given plain password.
 func Hash(plain string) (string, error) {
 	if len([]rune(plain)) < minLength {
 		return "", ErrTooShort
+	}
+	if len(plain) > maxBytes {
+		return "", ErrTooLong
 	}
 	b, err := bcrypt.GenerateFromPassword([]byte(plain), cost)
 	if err != nil {

@@ -103,6 +103,9 @@ func (s *Store) CreateDomain(d Domain) (Domain, error) {
 	if err != nil {
 		return Domain{}, err
 	}
+	if d.DefaultQuota == 0 {
+		d.DefaultQuota = 1073741824
+	}
 	res, err := s.DB.Exec(`INSERT INTO domains(name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour)
 		VALUES(?,?,?,?,?,?,?)`, ascii, b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota,
 		d.MaxMailboxQuota, d.DefaultQuota, d.SendLimitPerHour)

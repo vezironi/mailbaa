@@ -161,3 +161,18 @@ func TestListDomainsScoped(t *testing.T) {
 		t.Fatalf("empty scope must yield none: %v %d", err, len(none))
 	}
 }
+
+func TestCreateDomainDefaultQuota(t *testing.T) {
+	s := newTestStore(t)
+	d, err := s.CreateDomain(Domain{Name: "kota.com", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.DefaultQuota != 1073741824 {
+		t.Fatalf("default quota %d", d.DefaultQuota)
+	}
+	d2, _ := s.CreateDomain(Domain{Name: "kota2.com", Active: true, DefaultQuota: 5})
+	if d2.DefaultQuota != 5 {
+		t.Fatalf("explicit quota overwritten: %d", d2.DefaultQuota)
+	}
+}

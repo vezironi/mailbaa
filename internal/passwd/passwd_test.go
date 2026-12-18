@@ -1,6 +1,7 @@
 package passwd
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -46,5 +47,14 @@ func TestVerifyAccepts2a(t *testing.T) {
 	}
 	if !Verify("{BLF-CRYPT}"+string(b), "correct horse") {
 		t.Error("prefixed $2a$ hash rejected")
+	}
+}
+
+func TestHashTooLong(t *testing.T) {
+	if _, err := Hash(strings.Repeat("a", 73)); !errors.Is(err, ErrTooLong) {
+		t.Fatalf("want ErrTooLong, got %v", err)
+	}
+	if _, err := Hash(strings.Repeat("a", 72)); err != nil {
+		t.Fatalf("72 bytes should be accepted: %v", err)
 	}
 }
