@@ -24,11 +24,15 @@ WHERE m.active = 1 AND d.active = 1;
 -- that, "@domain" (catch-all). Every active mailbox without its own alias row
 -- maps to itself so a catch-all never swallows mail for real mailboxes.
 -- Domain aliases map "local@alias" to "local@target" (resolved recursively by
--- Postfix) and "@alias" to the target's catch-all destinations.
+-- Postfix) and "@alias" to the target's catch-all destinations. A forwarding
+-- row whose source is a deactivated mailbox is ignored (no delivery, no
+-- forwarding, no backscatter).
 CREATE VIEW v_alias_map AS
 SELECT a.source AS source, a.goto AS goto
 FROM aliases a JOIN domains d ON d.id = a.domain_id
 WHERE a.active = 1 AND d.active = 1
+  AND NOT EXISTS (SELECT 1 FROM mailboxes m JOIN domains dm ON dm.id = m.domain_id
+                  WHERE m.local_part || '@' || dm.name = a.source AND m.active = 0)
 UNION ALL
 SELECT mb.address, mb.address
 FROM v_mailboxes mb
@@ -40,6 +44,8 @@ FROM aliases a
   JOIN domains d ON d.id = a.domain_id
   JOIN domain_aliases da ON da.target_domain_id = d.id
 WHERE a.active = 1 AND d.active = 1 AND da.active = 1
+  AND NOT EXISTS (SELECT 1 FROM mailboxes m JOIN domains dm ON dm.id = m.domain_id
+                  WHERE m.local_part || '@' || dm.name = a.source AND m.active = 0)
 UNION ALL
 SELECT mb.local_part || '@' || da.alias_name, mb.address
 FROM v_mailboxes mb

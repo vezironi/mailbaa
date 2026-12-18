@@ -139,6 +139,10 @@ func mailFixture(t *testing.T) *Store {
 	d := mkDomain(t, s, Domain{})
 	mkMailbox(t, s, d.ID, "ali")
 	eski := mkMailbox(t, s, d.ID, "eski")
+	// A deactivated mailbox with forwarding must not receive or forward mail.
+	if err := s.SetForwarding(eski.ID, []string{"x@gmail.com"}, false); err != nil {
+		t.Fatal(err)
+	}
 	eski.Active = false
 	if err := s.UpdateMailbox(eski); err != nil {
 		t.Fatal(err)
