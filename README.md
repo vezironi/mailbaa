@@ -14,13 +14,23 @@ Postfix + Dovecot + Rspamd, hepsi Docker Compose ile.
 
 ## Hızlı başlangıç
 
-1. Sunucuyu başlatın:
+1. Proje klasöründe bir `.env` dosyası oluşturun (Docker Compose bunu kendiliğinden okur):
 
    ```sh
-   MAILBAA_HOSTNAME=mail.example.com docker compose up -d
+   MAILBAA_HOSTNAME=mail.example.com
+   MAILBAA_PUBLIC_IP=203.0.113.10
+   MAILBAA_ACME_EMAIL=siz@example.com
    ```
 
-2. İlk süper yöneticiyi oluşturun (`PASSWORD` yerine kendi şifrenizi yazın):
+   Değişkenlerin hepsi aşağıdaki [Ortam değişkenleri](#ortam-değişkenleri) tablosunda.
+
+2. Sunucuyu başlatın:
+
+   ```sh
+   docker compose up -d
+   ```
+
+3. İlk süper yöneticiyi oluşturun (`PASSWORD` yerine kendi şifrenizi yazın):
 
    ```sh
    printf '%s\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super
@@ -29,14 +39,136 @@ Postfix + Dovecot + Rspamd, hepsi Docker Compose ile.
    Henüz hiç yönetici yoksa panel, açılışta bu komutu loglarına da yazar
    (`docker compose logs panel`).
 
-3. Tarayıcıda `https://mail.example.com` adresini açın ve `admin` kullanıcısıyla giriş yapın.
-4. Panelden bir domain ekleyin.
-5. Panelin o domain için gösterdiği DNS kayıtlarını (MX, SPF, DKIM, DMARC) domainin DNS ayarlarına girin.
-6. VPS sağlayıcınızın panelinden sunucu IP'si için PTR (ters DNS) kaydını `mail.example.com` olarak ayarlayın.
+4. Tarayıcıda `https://mail.example.com` adresini açın ve `admin` kullanıcısıyla giriş yapın.
+5. **Ayarlar** sayfasında sunucunun genel IP adresini kontrol edin ve sunucu adının
+   A/AAAA kayıtlarını ekleyin (aşağıda: [Sunucu adının DNS kayıtları](#sunucu-adının-dns-kayıtları-aaaaa)).
+6. Panelden bir domain ekleyin ve domain sayfasındaki **DNS sihirbazı** ile kayıtlarını
+   oluşturun (Cloudflare ile otomatik ya da elle).
+7. VPS sağlayıcınızın panelinden sunucu IP'si için PTR (ters DNS) kaydını `mail.example.com` olarak ayarlayın.
    PTR olmadan gönderdiğiniz mailler çoğu zaman spam'e düşer.
+8. Domain sayfasındaki **Kontrol et** ile DNS'in doğru olduğunu doğrulayın.
 
 Sertifika Let's Encrypt'ten otomatik alınır; alınana kadar geçici, kendinden
-imzalı bir sertifika kullanılır.
+imzalı bir sertifika kullanılır. Bunun için 80 ve 443 numaralı portlar
+internetten erişilebilir olmalı.
+
+## Sunucu adının DNS kayıtları (A/AAAA)
+
+Sunucu adı (`MAILBAA_HOSTNAME`) sunucunun genel IP adresine yönlenmelidir.
+
+- Genel IP'yi `MAILBAA_PUBLIC_IP` ile verin (IPv4 ve varsa IPv6, virgül ya da
+  boşlukla ayrılmış) **ya da** panelde **Ayarlar** sayfasında girip kaydedin.
+  Ayarlar'da kaydedilen değer, ortam değişkeninin önüne geçer.
+- Aynı sayfadaki **Sunucu adının DNS kayıtları (A/AAAA)** bölümü bu kayıtları
+  Cloudflare'e ekleyebilir (önizle → uygula) ya da elle girmeniz için gösterir.
+
+## Cloudflare API token'ı
+
+Domainleriniz Cloudflare'deyse panel DNS kayıtlarını sizin yerinize ekleyebilir.
+
+1. Cloudflare panelinde **My Profile → API Tokens → Create Token** adımlarını izleyin.
+2. **Edit zone DNS** şablonunu seçin.
+3. **Zone Resources** kısmında yalnızca gereken zone'ları (domainleri) seçin.
+4. Oluşan token'ı kopyalayın ve panelde üst menüdeki **Cloudflare** sayfasından
+   ekleyin (**Doğrula ve kaydet**).
+
+Token şifrelenerek saklanır ve bir daha gösterilmez; yalnızca son 4 karakteri
+görünür. Her yönetici yalnızca kendi eklediği token'ları kullanabilir.
+
+## Domainin DNS sihirbazı
+
+Domain sayfasındaki **DNS sihirbazı** şu kayıtları hazırlar: MX, SPF, DKIM,
+DMARC, `autoconfig`/`autodiscover` CNAME'leri ve SRV kayıtları (domain takma
+adları için de aynısı).
+
+1. **1. Yol: Cloudflare ile otomatik**: bir token seçip **Önizle**'ye basın.
+   Önizleme her kayıt için ne olacağını gösterir: *Eklenecek*, *Güncellenecek*,
+   *Zaten doğru* ya da *Çakışma*.
+2. *Güncellenecek* satırların yanında bir onay kutusu vardır; mevcut kaydınızın
+   değişmesini istemiyorsanız kutuyu kaldırın.
+3. Çakışmalarda (örneğin başka bir MX ya da farklı bir SPF kaydı) ne yapılacağını
+   siz seçersiniz. Varsayılan **Dokunma**'dır.
+4. **Uygula**'ya basın. Hiçbir kayıt silinmez; siz seçmedikçe yabancı bir kayda dokunulmaz.
+   Uygulamadan sonra DNS kontrolü kendiliğinden çalışır.
+
+**2. Yol: Elle**: Cloudflare kullanmıyorsanız aynı sayfa kayıtları zone dosyası
+biçiminde gösterir; bunları DNS sağlayıcınızda oluşturun. Domain sayfasındaki
+DNS tablosu da aynı kayıtları listeler.
+
+## DNS kontrolü
+
+Domain sayfasındaki **Kontrol et** düğmesi, kayıtları internetten sorgulayarak
+bu sunucuya göre doğru olup olmadığını kontrol eder. Sonuç domain listesinde
+de rozet olarak görünür. Genel IP girilmemişse önce Ayarlar'da kaydedin.
+
+## E-posta istemcilerinin otomatik ayarı
+
+- **Thunderbird** `autoconfig.<domain>` adresinden, **Outlook** `autodiscover.<domain>`
+  ve `_autodiscover._tcp.<domain>` SRV kaydı üzerinden kendini ayarlar.
+- **iPhone, iPad ve Mac** için domain sayfasında her posta kutusunun satırında
+  **Apple profili** bağlantısı vardır. Profil şifre içermez; kurulumda sorulur.
+
+Bunun çalışması için:
+
+- `autoconfig.<domain>` ve `autodiscover.<domain>` CNAME kayıtları sunucu adına
+  yönlenmeli (DNS sihirbazı ekler);
+- Let's Encrypt açık olmalı (`MAILBAA_ACME=true`, varsayılan) ve 80/443 portları
+  internetten erişilebilir olmalı. Panel bu adlar için sertifikayı, adlar
+  sunucuya yönlendiğinde kendisi alır: açılıştan bir dakika sonra, sonra 12
+  saatte bir ve bir domain eklendiğinde ya da sihirbaz bir kayıt yazdığında hemen.
+
+## DKIM anahtarını yenileme
+
+Domain sayfasının DKIM bölümünde:
+
+1. **DKIM anahtarını yenile**: yeni bir anahtar hazırlanır, ama henüz imzalamada kullanılmaz.
+2. Yeni TXT kaydını yayınlayın: **DNS sihirbazı** ekleyebilir ya da elle girin.
+   Mevcut DKIM kaydını silmeyin.
+3. Kayıt DNS'te görününce **Aktifleştir**'e basın. Panel kaydı DNS'te göremezse
+   aktifleştirmez; DNS önbellekleri bunu 30 dakikaya kadar geciktirebilir.
+4. En az 7 gün sonra eski anahtarın kaydı **Eski DKIM kayıtları** altında
+   listelenir; **Eski kaydı Cloudflare'den sil** ile ya da elle silebilirsiniz.
+
+Bir domainin DKIM anahtarı yoksa (örneğin oluşturulurken bir hata olduysa)
+aynı bölümde **DKIM anahtarı oluştur** düğmesi görünür.
+
+## Ortam değişkenleri
+
+`.env` dosyasına ya da komut satırına yazılır.
+
+| Değişken | Varsayılan | Açıklama |
+|---|---|---|
+| `MAILBAA_HOSTNAME` | (zorunlu) | Sunucu adı, ör. `mail.example.com`. MX kayıtları ve sertifika bu adı kullanır. |
+| `MAILBAA_ACME` | `true` | Let's Encrypt sertifikası alınsın mı. Yerel deneme için `false` (yalnızca kendinden imzalı sertifika). |
+| `MAILBAA_ACME_EMAIL` | boş | Let's Encrypt hesabı için iletişim e-postası (isteğe bağlı). |
+| `MAILBAA_PUBLIC_IP` | boş | Sunucunun genel IP adres(ler)i, virgül ya da boşlukla ayrılmış. Ayarlar sayfasında kaydedilene kadar kullanılır. |
+| `MAILBAA_DNS_SERVER` | boş | DNS kontrolünde, DKIM aktifleştirmede ve otomatik ayar sertifikalarında kullanılacak DNS sunucusu, ör. `1.1.1.1` ya da `1.1.1.1:53`. Boşsa sistemin DNS'i kullanılır. |
+
+## Veri ve yedek
+
+Veriler Docker volume'larında durur:
+
+| Volume | İçindekiler |
+|---|---|
+| `mb-panel` | Panelin kendi veritabanı (yöneticiler, oturumlar, ayarlar, **DKIM özel anahtarları**, şifreli Cloudflare token'ları) ve `secret.key` (token'ları şifreleyen anahtar). |
+| `mb-db` | Posta veritabanı: domainler, posta kutuları, takma adlar. |
+| `mb-vmail` | Maillerin kendisi. |
+| `mb-dkim` | Rspamd'nin imzalarken okuduğu DKIM anahtar kopyaları (panel açılışta `mb-panel`'den yeniden yazar). |
+| `mb-certs` | TLS sertifikaları. |
+| `mb-postfix`, `mb-redis`, `mb-rspamd` | Posta kuyruğu ve geçici/öğrenme verileri. |
+
+**`mb-panel`, `mb-db` ve `mb-vmail`'i birlikte yedekleyin.** `mb-panel`'i
+kaybederseniz: yönetici hesapları gider, her domain için yeni DKIM anahtarı
+oluşturup DNS'e yeniden yayınlamanız gerekir ve kayıtlı Cloudflare token'ları
+çözülemez (silip yeniden ekleyin). Yalnızca `secret.key` kaybolursa da
+token'lar çözülemez.
+
+Veritabanı ikiye bölünmeden önceki bir geliştirme kurulumunuz varsa volume'ları
+silip yeniden oluşturun (bütün veriler silinir):
+
+```sh
+docker compose down -v
+```
 
 ## Bilinen sınırlar
 
