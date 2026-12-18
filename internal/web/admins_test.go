@@ -85,3 +85,21 @@ func TestAdminsPageHidesHashes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdminCreateNonexistentDomain(t *testing.T) {
+	e := newScoped(t)
+	s := e.loginAs("admin")
+	expectStatus(t, e.post(s, "/admins", url.Values{
+		"username": {"ghost"}, "password": {"password123"}, "role": {"domain"}, "domains": {"9999"},
+	}), 422, "create with nonexistent domain")
+	if _, err := e.st.GetAdminByUsername("ghost"); err == nil {
+		t.Fatal("admin was created")
+	}
+}
+
+func TestAdminUnknownIDPasswordDelete404(t *testing.T) {
+	e := newScoped(t)
+	s := e.loginAs("admin")
+	expectStatus(t, e.post(s, "/admins/9999/password", url.Values{"password": {"password123"}}), 404, "password")
+	expectStatus(t, e.post(s, "/admins/9999/delete", nil), 404, "delete")
+}

@@ -94,6 +94,24 @@ func parseDomainIDs(vals []string) ([]int64, error) {
 	return ids, nil
 }
 
+// checkDomainIDs returns ErrInvalidDomain when any id is not an existing domain.
+func (s *Server) checkDomainIDs(ids []int64) error {
+	domains, err := s.store.ListDomains(nil)
+	if err != nil {
+		return err
+	}
+	known := map[int64]bool{}
+	for _, d := range domains {
+		known[d.ID] = true
+	}
+	for _, id := range ids {
+		if !known[id] {
+			return store.ErrInvalidDomain
+		}
+	}
+	return nil
+}
+
 // targetAdmin resolves {id}; the caller is already known to be super.
 func (s *Server) targetAdmin(w http.ResponseWriter, r *http.Request) (store.Admin, bool) {
 	id, ok := pathID(r)
@@ -133,7 +151,13 @@ func (s *Server) handleAdminCreate(w http.ResponseWriter, r *http.Request) {
 	page := adminsPage{FormUsername: r.PostForm.Get("username"), FormRole: r.PostForm.Get("role")}
 	ids, err := parseDomainIDs(r.PostForm["domains"])
 	if err == nil {
+		err = s.checkDomainIDs(ids)
+	}
+	if err == nil {
 		_, err = s.store.CreateAdmin(page.FormUsername, r.PostForm.Get("password"), page.FormRole, ids)
+		if errors.Is(err, store.ErrNotFound) {
+			err = store.ErrInvalidDomain // domain deleted since the check
+		}
 	}
 	if err != nil {
 		s.failAdmins(w, r, err, page)
@@ -157,14 +181,17 @@ func (s *Server) handleAdminUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ids, err := parseDomainIDs(r.PostForm["domains"])
 	if err == nil {
+		err = s.checkDomainIDs(ids)
+	}
+	if err == nil {
 		a.Role = r.PostForm.Get("role")
 		a.Active = r.PostForm.Get("active") != "0"
 		a.DomainIDs = ids
 		err = s.store.UpdateAdmin(a)
 	}
 	if errors.Is(err, store.ErrNotFound) {
-		// The admin exists, so the missing row is a domain id.
-		err = store.ErrInvalidDomain
+		s.notFound(w, r)
+		return
 	}
 	if err != nil {
 		s.failAdmins(w, r, err, adminsPage{})
@@ -186,7 +213,12 @@ func (s *Server) handleAdminPassword(w http.ResponseWriter, r *http.Request) {
 		s.httpError(w, r, http.StatusBadRequest, "error.bad_request")
 		return
 	}
-	if err := s.store.SetAdminPassword(a.ID, r.PostForm.Get("password")); err != nil {
+	err := s.store.SetAdminPassword(a.ID, r.PostForm.Get("password"))
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	}
+	if err != nil {
 		s.failAdmins(w, r, err, adminsPage{})
 		return
 	}
@@ -202,7 +234,12 @@ func (s *Server) handleAdminDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.DeleteAdmin(a.ID); err != nil {
+	err := s.store.DeleteAdmin(a.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	}
+	if err != nil {
 		s.failAdmins(w, r, err, adminsPage{})
 		return
 	}
