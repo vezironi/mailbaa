@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -28,6 +30,7 @@ import (
 	"mailbaa/internal/guard"
 	"mailbaa/internal/policy"
 	"mailbaa/internal/secret"
+	"mailbaa/internal/sieve"
 	"mailbaa/internal/store"
 	"mailbaa/internal/tlscert"
 	"mailbaa/internal/web"
@@ -76,7 +79,73 @@ const (
 	// the Dovecot entrypoint (root) copies them into a root-only include.
 	policyNonceFile = "policy_nonce" // auth_policy_hash_nonce
 	policyTokenFile = "policy_token" // Authorization: Bearer for /auth-policy
+	// Dovecot master password (ManageSieve for /me): sealed in the panel
+	// DB (setting dovecotMasterSetting), copied to the agent volume for the
+	// Dovecot entrypoint (root), which turns it into a root:dovecot 0640
+	// passwd-file hash restricted to the panel's address and protocol sieve.
+	dovecotMasterFile    = "dovecot-master"
+	dovecotMasterSetting = "dovecot_master_enc"
+	dovecotMasterUser    = "mailbaa-panel"
 )
+
+// ensureDovecotMaster returns the Dovecot master password, creating it
+// (32 random bytes, hex) on first start. The panel DB holds it sealed with
+// the secret key; path (0600, panel user) is rewritten whenever it differs.
+// A stored value the secret key cannot open is an error: the panel DB and
+// secret.key do not belong together.
+func ensureDovecotMaster(st *store.Store, key []byte, path string) (string, error) {
+	var pw string
+	sealed, err := st.GetSetting(dovecotMasterSetting)
+	switch {
+	case err == nil:
+		b, err := secret.Open(key, sealed)
+		if err != nil {
+			return "", fmt.Errorf("%s: cannot open the stored password (does secret.key belong to this panel.db?): %w", dovecotMasterSetting, err)
+		}
+		pw = string(b)
+	case errors.Is(err, store.ErrNotFound):
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return "", err
+		}
+		pw = hex.EncodeToString(b)
+		sealed, err := secret.Seal(key, []byte(pw))
+		if err != nil {
+			return "", err
+		}
+		if err := st.SetSetting(dovecotMasterSetting, sealed); err != nil {
+			return "", err
+		}
+	default:
+		return "", err
+	}
+	if cur, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(cur)) == pw {
+		return pw, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".dovecot-master-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if _, err := tmp.WriteString(pw + "\n"); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return "", err
+	}
+	return pw, nil
+}
 
 // openStore opens and migrates the mail DB and the panel-only DB. The panel
 // DB's directory is created owner-only (0700) when missing. The returned func
@@ -286,6 +355,18 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	}
 	var agents web.Agents
 	var relayFile string
+	var sieveOpen web.SieveOpener
+	if cfg.AgentTokenPath != "" {
+		pw, err := ensureDovecotMaster(st, secretKey, filepath.Join(filepath.Dir(cfg.AgentTokenPath), dovecotMasterFile))
+		if err != nil {
+			return fail(fmt.Errorf("dovecot master password: %w", err))
+		}
+		// The panel logs in to Dovecot's ManageSieve as <user>*mailbaa-panel;
+		// the server certificate must be the panel's own (pinned).
+		d := &sieve.Dialer{Addr: "dovecot:4190", CertFile: filepath.Join(cfg.CertsDir, "fullchain.pem"),
+			MasterUser: dovecotMasterUser, MasterPassword: pw, Separator: "*", Timeout: 10 * time.Second}
+		sieveOpen = func(ctx context.Context, user string) (web.SieveConn, error) { return d.Open(ctx, user) }
+	}
 	if cfg.AgentTokenPath != "" {
 		// Read by the Postfix agent (root); see agent.ApplyRelay.
 		relayFile = filepath.Join(filepath.Dir(cfg.AgentTokenPath), "relay", "relay.json")
@@ -306,7 +387,7 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
-		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g, RelayFile: relayFile})
+		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g, RelayFile: relayFile, Sieve: sieveOpen})
 	if cfg.SetGuard != nil {
 		cfg.SetGuard(g)
 	}

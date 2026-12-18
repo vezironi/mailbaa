@@ -30,6 +30,12 @@
 # hourly send limit; it answers only postfix's fixed address. The smarthost
 # relay set in the panel goes to mb-agent as relay/relay.json; the Postfix
 # agent (root) applies it.
+# Self-service (/me, Plan 3, Task 7): the panel writes the Dovecot master
+# password to mb-agent (dovecot-master, 0600; sealed in the panel DB too);
+# the Dovecot entrypoint (root) hashes it into a passwd-file for protocol
+# sieve, allowed from the panel's address only. Sieve's vacation replies
+# leave through postfix:10025 (never published), which accepts dovecot's
+# fixed address only; rspamd DKIM-signs them (sign_networks).
 name: mailbaa
 
 x-common: &common
@@ -90,6 +96,8 @@ services:
     image: mailbaa/postfix:dev
     environment:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
+      # Internal port 10025 (Sieve vacation replies) accepts dovecot (.10) only.
+      MAILBAA_IP_PREFIX: ${MAILBAA_IP_PREFIX:-172.31.250}
     # Connections that Docker's userland proxy carries (IPv6 clients reaching
     # the host's AAAA on a published port, hairpin NAT, rootless Docker) reach
     # Postfix from the network gateway (172.x.0.1), not the real client IP.
@@ -120,8 +128,11 @@ services:
     image: mailbaa/dovecot:dev
     environment:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
-    # ManageSieve (4190) listens only inside the compose network: Sieve
-    # filters (redirect/vacation) come in a later version.
+      # The master user (ManageSieve for /me) is accepted from panel (.20) only.
+      MAILBAA_IP_PREFIX: ${MAILBAA_IP_PREFIX:-172.31.250}
+    # ManageSieve (4190) listens only inside the compose network: the panel
+    # writes the users' vacation scripts there (self-service page /me) with
+    # the Dovecot master user, which only the panel's address may use.
     ports:
       - "143:143"
       - "993:993"

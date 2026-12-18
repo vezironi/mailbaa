@@ -1,0 +1,55 @@
+{{define "title"}}{{t .Lang "me.title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<h1>{{uaddr $p.Mailbox.Address}}</h1>
+{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with $p.Saved}}<p role="status">{{t $.Lang .}}</p>{{end}}
+
+<section>
+  <h2>{{t .Lang "me.vacation.title"}}</h2>
+  {{if $p.SieveDown}}<p class="error" role="alert">{{t .Lang "me.vacation.unavailable"}}</p>{{end}}
+  <p>{{if $p.VacationActive}}<span class="badge badge-ok">{{t .Lang "me.vacation.on"}}</span>{{else}}<span class="badge">{{t .Lang "me.vacation.off"}}</span>{{end}}</p>
+  {{with $p.OtherActive}}<p class="notice" role="note">{{t $.Lang "me.vacation.other_active" .}}</p>{{end}}
+  <form method="post" action="/me/vacation" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="check"><input type="checkbox" name="enabled"{{if $p.Vacation.Enabled}} checked{{end}}> {{t .Lang "me.vacation.enabled"}}</label>
+    <label for="subject">{{t .Lang "me.vacation.subject"}}</label>
+    <input id="subject" name="subject" maxlength="200" value="{{$p.Vacation.Subject}}">
+    <label for="body">{{t .Lang "me.vacation.body"}}</label>
+    <textarea id="body" name="body" rows="6" maxlength="10000">{{$p.Vacation.Body}}</textarea>
+    <label for="start">{{t .Lang "me.vacation.start"}}</label>
+    <input id="start" name="start" type="date" value="{{$p.Vacation.Start}}">
+    <label for="end">{{t .Lang "me.vacation.end"}}</label>
+    <input id="end" name="end" type="date" value="{{$p.Vacation.End}}">
+    <p class="muted">{{t .Lang "me.vacation.hint"}}</p>
+    {{if $p.OtherActive}}<label class="check"><input type="checkbox" name="confirm" value="1"> {{t .Lang "me.vacation.confirm" $p.OtherActive}}</label>{{end}}
+    <button type="submit"{{if $p.SieveDown}} disabled{{end}}>{{t .Lang "common.save"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "mailbox.forwarding"}}</h2>
+  <form method="post" action="/me/forwarding" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="targets">{{t .Lang "mailbox.forward_to"}}</label>
+    <textarea id="targets" name="targets" rows="3">{{$p.Forward}}</textarea>
+    <p class="muted">{{t .Lang "mailbox.forward_hint"}}</p>
+    <label class="check"><input type="checkbox" name="keep_copy"{{if $p.KeepCopy}} checked{{end}}> {{t .Lang "mailbox.keep_copy"}}</label>
+    <button type="submit">{{t .Lang "common.save"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "account.password_title"}}</h2>
+  <form method="post" action="/me/password" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="old_password">{{t .Lang "account.old_password"}}</label>
+    <input id="old_password" name="old_password" type="password" autocomplete="current-password" required>
+    <label for="new_password">{{t .Lang "mailbox.new_password"}}</label>
+    <input id="new_password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="new_password2">{{t .Lang "me.password_again"}}</label>
+    <input id="new_password2" name="password2" type="password" autocomplete="new-password" minlength="8" required>
+    <button type="submit">{{t .Lang "account.change_password"}}</button>
+  </form>
+</section>
+{{end}}

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -471,5 +472,49 @@ func TestAgentPing(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"agent-ping", "-role", "postfix", "-url", "http://127.0.0.1:1", "-no-token"}, nil, &out); code != 1 {
 		t.Fatalf("unreachable code %d: %s", code, out.String())
+	}
+}
+
+// The Dovecot master password lives sealed in the panel DB; the file in
+// the agent volume is derived from it (0600) and rewritten if it drifts.
+func TestPrepareDovecotMaster(t *testing.T) {
+	dir := t.TempDir()
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com",
+		AgentTokenPath: filepath.Join(dir, "agent", "token")}
+	_, st, closeFn, err := prepare(cfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := st.GetSetting(dovecotMasterSetting)
+	closeFn()
+	if err != nil || sealed == "" {
+		t.Fatalf("master password not stored: %v", err)
+	}
+	path := filepath.Join(dir, "agent", dovecotMasterFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw := strings.TrimSpace(string(b))
+	if len(pw) != 64 || strings.Trim(pw, "0123456789abcdef") != "" {
+		t.Fatalf("master password %q", pw)
+	}
+	if strings.Contains(sealed, pw) {
+		t.Fatal("master password stored in clear")
+	}
+	if fi, _ := os.Stat(path); fi != nil && runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode().Perm())
+	}
+	// Drift (file edited or lost): rewritten from the DB, same password.
+	if err := os.WriteFile(path, []byte("garbage\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, closeFn, err = prepare(cfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFn()
+	if b2, _ := os.ReadFile(path); strings.TrimSpace(string(b2)) != pw {
+		t.Fatalf("file not restored from the DB: %q", b2)
 	}
 }

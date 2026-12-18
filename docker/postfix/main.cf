@@ -50,6 +50,11 @@ broken_sasl_auth_clients = no
 # one attempt, so a stopped panel delays each message by one timeout at most.
 mailbaa_send_limit = check_policy_service { inet:panel:10031, timeout=5s, try_limit=1, default_action=DUNNO }
 
+# Dovecot's fixed address, the only client of the internal port 10025
+# (master.cf); entrypoint.sh sets it from MAILBAA_IP_PREFIX. Used there as
+# that service's mynetworks only: the global mynetworks stays loopback.
+mailbaa_dovecot_net = 172.31.250.10/32
+
 # Inbound (port 25): no relay; mail is accepted only for local domains.
 smtpd_helo_required = yes
 disable_vrfy_command = yes

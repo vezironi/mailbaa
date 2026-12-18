@@ -105,7 +105,7 @@ func (s *Server) createSession(adminID int64) (string, error) {
 		return "", err
 	}
 	tok := newToken()
-	_, err := s.cfg.PanelDB.Exec(`INSERT INTO sessions(token_hash, admin_id, csrf, expires_at) VALUES(?,?,?,?)`,
+	_, err := s.cfg.PanelDB.Exec(`INSERT INTO sessions(token_hash, kind, admin_id, csrf, expires_at) VALUES(?,'admin',?,?,?)`,
 		hashToken(tok), adminID, newToken(), now.Add(sessionTTL).Format(dbTimeFormat))
 	return tok, err
 }
@@ -127,7 +127,9 @@ func (s *Server) loadSession(r *http.Request) (*sessionCtx, error) {
 	h := hashToken(c.Value)
 	var adminID int64
 	var csrf, exp string
-	err = s.cfg.PanelDB.QueryRow(`SELECT admin_id, csrf, expires_at FROM sessions WHERE token_hash=?`, h).Scan(&adminID, &csrf, &exp)
+	// Admin sessions only: a mailbox user's token (cookie mb_me) never
+	// opens the admin panel, even if sent in this cookie.
+	err = s.cfg.PanelDB.QueryRow(`SELECT admin_id, csrf, expires_at FROM sessions WHERE token_hash=? AND kind='admin'`, h).Scan(&adminID, &csrf, &exp)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

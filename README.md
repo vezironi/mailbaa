@@ -322,8 +322,14 @@ docker compose down -v
 
 ## Bilinen sınırlar
 
-- Sieve filtreleri (yönlendirme, otomatik yanıt) sonraki bir sürümde gelecek;
-  ManageSieve portu (4190) şimdilik dışarı açılmıyor.
+- Posta kutusu kullanıcıları `https://<sunucu>/me` adresinden kendi
+  adresleri ve şifreleriyle girip şifrelerini, yönlendirmelerini ve otomatik
+  yanıtlarını (tarih aralıklı, her gönderene günde en fazla bir yanıt)
+  yönetir. Kendi Sieve filtrelerini yazamazlar: ManageSieve portu (4190)
+  dışarı açılmaz; panel kullanıcının `mailbaa` betiğini Dovecot'un ana
+  kullanıcısıyla (yalnızca panelin adresinden ve yalnızca ManageSieve için)
+  yazar. Otomatik yanıtlar Postfix'in iç `10025` portundan çıkar (yalnızca
+  Dovecot kullanabilir) ve DKIM ile imzalanır.
 - Silinen bir posta kutusunun mailleri diskte kalır. Aynı adres yeniden
   açılırsa yeni sahibi eski mailleri görür; disk temizliği gelene kadar
   silinen adresleri başkasına vermeyin.

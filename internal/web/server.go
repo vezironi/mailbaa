@@ -72,6 +72,9 @@ type Config struct {
 	// Sleep delays answers to exempt clients over the failure threshold;
 	// defaults to time.Sleep (tests record instead).
 	Sleep func(time.Duration)
+	// Sieve opens ManageSieve sessions for the self-service vacation
+	// auto-reply (/me); nil shows it as unavailable.
+	Sieve SieveOpener
 }
 
 // Server is the panel HTTP handler.
@@ -165,6 +168,9 @@ func (s *Server) routes() {
 	for _, p := range autoconfigPaths {
 		s.root.Handle(p, ac)
 	}
+	// Self-service for mailbox users: own login, own session kind and
+	// cookie (handlers_me.go).
+	s.meRoutes()
 	s.root.Handle("/", s.withSession(s.enforce2FA(s.requireCSRF(s.app))))
 
 	s.app.HandleFunc("POST /logout", s.handleLogout)
@@ -279,7 +285,9 @@ type pageData struct {
 	LoggedIn  bool
 	Username  string
 	Principal authz.Principal
-	Data      any
+	// Me is the mailbox address of a self-service (/me) session.
+	Me   string
+	Data any
 }
 
 // langFrom returns the UI language for the request (only "tr" for now).
@@ -306,6 +314,9 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		pd.LoggedIn = true
 		pd.Username = sc.admin.Username
 		pd.Principal = sc.principal
+	}
+	if mc := meFrom(r); mc != nil {
+		pd.Me = mc.mailbox.Address
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", pd); err != nil {

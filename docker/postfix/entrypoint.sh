@@ -7,6 +7,15 @@ set -eu
 : "${MAILBAA_HOSTNAME:?MAILBAA_HOSTNAME is required}"
 postconf -e "myhostname=${MAILBAA_HOSTNAME}"
 
+# Internal port 10025 (master.cf) takes Sieve's outgoing mail (vacation
+# replies) from Dovecot's fixed address only.
+prefix="${MAILBAA_IP_PREFIX:-172.31.250}"
+printf '%s' "$prefix" | grep -qxE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' || {
+	echo "postfix: MAILBAA_IP_PREFIX '$prefix' is not three octets" >&2
+	exit 1
+}
+postconf -e "mailbaa_dovecot_net=${prefix}.10/32"
+
 until [ -s /data/certs/fullchain.pem ] && [ -s /data/certs/privkey.pem ]; do
 	echo "postfix: waiting for /data/certs/{fullchain,privkey}.pem"
 	sleep 2

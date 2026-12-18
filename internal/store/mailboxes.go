@@ -189,8 +189,15 @@ func (s *Store) UpdateMailbox(m Mailbox) error {
 	return tx.Commit()
 }
 
-// SetMailboxPassword replaces the password hash.
+// SetMailboxPassword replaces the password hash and ends the mailbox's
+// self-service sessions.
 func (s *Store) SetMailboxPassword(id int64, password string) error {
+	return s.SetMailboxPasswordKeep(id, password, "")
+}
+
+// SetMailboxPasswordKeep replaces the password hash and ends the mailbox's
+// self-service sessions except the one whose token hash is keepSession.
+func (s *Store) SetMailboxPasswordKeep(id int64, password, keepSession string) error {
 	hash, err := passwd.Hash(password)
 	if err != nil {
 		return err
@@ -202,11 +209,14 @@ func (s *Store) SetMailboxPassword(id int64, password string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if s.PanelDB == nil {
+		return nil
+	}
+	return s.DeleteMailboxSessions(id, keepSession)
 }
 
-// DeleteMailbox removes the DB record and its forwarding alias, if any; the
-// Maildir stays on disk.
+// DeleteMailbox removes the DB record and its forwarding alias, if any, and
+// ends its self-service sessions; the Maildir stays on disk.
 func (s *Store) DeleteMailbox(id int64) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -224,7 +234,14 @@ func (s *Store) DeleteMailbox(id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.PanelDB == nil {
+		return nil
+	}
+	// Its self-service sessions end too (the id may be reused later).
+	return s.DeleteMailboxSessions(id, "")
 }
 
 // MailboxStat is a domain's mailbox count and the sum of their quotas.

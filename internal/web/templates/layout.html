@@ -29,8 +29,14 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="/">{{t .Lang "app.name"}}</a>
-  {{if .LoggedIn}}
+  <a class="brand" href="{{if .Me}}/me{{else}}/{{end}}">{{t .Lang "app.name"}}</a>
+  {{if .Me}}
+  <span class="who">{{t .Lang "layout.signed_in_as" (uaddr .Me)}}</span>
+  <form method="post" action="/me/logout" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">{{t .Lang "layout.logout"}}</button>
+  </form>
+  {{else if .LoggedIn}}
   <a href="/account">{{t .Lang "layout.account"}}</a>
   <a href="/cloudflare/tokens">{{t .Lang "layout.cftokens"}}</a>
   {{if .Principal.IsSuper}}<a href="/admins">{{t .Lang "layout.admins"}}</a>

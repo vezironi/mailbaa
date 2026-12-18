@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test of the mailbaa stack (Plan 1, Task 13; DNS wizard and
 # autoconfig steps 11-15: Plan 2, Task 9; spam action and learning step 18d:
-# Plan 3, Task 6).
+# Plan 3, Task 6; self-service /me and vacation step 18e: Plan 3, Task 7).
 #
 #   bash test/e2e/e2e.sh        (from the repo root)
 #
@@ -855,6 +855,131 @@ fi
 res="$(panel_post "/domains/$DIGER_ID" "csrf=$SESSION_CSRF" spam_action=reject)"
 case "$res" in "303 "*) ;; *) fail "set spam_action=reject" "$res" ;; esac
 pass "reject domain -> '$REJ_REPLY'; Junk domain active in rspamd after ${took}s, spam in Junk with X-Spam: Yes, GTUBE still 554; mixed rcpts -> both Junk; MOVE into Junk -> learned spam, out -> ham, to Trash -> nothing; controller 401 and map 403 for the tester"
+
+# ---------------------------------------------------------------------------
+step "18e. self-service /me: mailbox-only login, vacation via ManageSieve master user, DKIM-signed reply via :10025"
+# me_login JAR ADDRESS PASSWORD -> "<status> <redirect>"; the jar holds mb_me.
+me_login() {
+	local c
+	c="$(t curl -sk --max-time 20 -c "$1" -b "$1" https://panel/me/login | csrf_from)"
+	[ -n "$c" ] || fail "no csrf on GET /me/login"
+	t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -c "$1" -b "$1" \
+		--data-urlencode "csrf=$c" --data-urlencode "address=$2" --data-urlencode "password=$3" https://panel/me/login
+}
+# Admin credentials never open /me; mailbox credentials never open /login.
+res="$(me_login /tmp/mj0 admin "$ADMIN_PW")"
+[ "${res%% *}" = 200 ] || fail "/me login with the admin's credentials: $res, want 200 (refused)"
+if [ -n "$(t awk '$6 == "mb_me" { print $7 }' /tmp/mj0)" ]; then fail "/me login with admin credentials set mb_me"; fi
+login_csrf="$(t curl -sk --max-time 20 -c /tmp/cj3 -b /tmp/cj3 https://panel/login | csrf_from)"
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj3 -b /tmp/cj3 \
+	--data-urlencode "csrf=$login_csrf" --data-urlencode username=ali@ornek.test --data-urlencode "password=$ALI_PW" https://panel/login)"
+[ "$code" = 200 ] || fail "admin login with mailbox credentials: HTTP $code, want 200 (refused)"
+if [ -n "$(t awk '$6 == "mb_session" { print $7 }' /tmp/cj3)" ]; then fail "admin login with mailbox credentials set mb_session"; fi
+res="$(me_login /tmp/mj ali@ornek.test "$ALI_PW")"
+[ "$res" = "303 https://panel/me" ] || fail "/me login as ali" "$res"
+ME_TOK="$(t awk '$6 == "mb_me" { print $7 }' /tmp/mj)"
+[ -n "$ME_TOK" ] || fail "no mb_me cookie after /me login"
+# The mailbox session opens no admin route (under either cookie name) and
+# not the API.
+for path in / "/domains/$ORNEK_ID" /admins /account /queue; do
+	for ck in "mb_me=$ME_TOK" "mb_session=$ME_TOK"; do
+		out="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Cookie: $ck" "https://panel$path")"
+		[ "$out" = "303 https://panel/login" ] || fail "$path with ${ck%%=*}=<mailbox token>: $out, want 303 /login"
+	done
+done
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ME_TOK" -H "Cookie: mb_session=$ME_TOK" https://panel/api/v1/domains)"
+[ "$code" = 401 ] || fail "API with the mailbox token: HTTP $code, want 401"
+# And the admin's session does not open /me.
+out="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b /tmp/cj https://panel/me)"
+[ "$out" = "303 https://panel/me/login" ] || fail "/me with the admin session: $out"
+
+# Master user: hash file root:dovecot 0640; the password file is the
+# panel's (0600) and no daemon user reads it.
+perm="$("${DC[@]}" exec -T dovecot stat -c '%a %U:%G' /etc/dovecot/master-users 2>&1)" || fail "stat master-users" "$perm"
+[ "$perm" = "640 root:dovecot" ] || fail "/etc/dovecot/master-users is $perm, want 640 root:dovecot"
+perm="$("${DC[@]}" exec -T panel stat -c '%a %u:%g' /data/agent/dovecot-master 2>&1)" || fail "stat dovecot-master" "$perm"
+[ "$perm" = "600 5002:5002" ] || fail "/data/agent/dovecot-master is $perm, want 600 5002:5002"
+for user in dovecot dovenull vmail; do
+	if "${DC[@]}" exec -T dovecot su -s /bin/sh "$user" -c 'cat /data/agent/dovecot-master' >/dev/null 2>&1; then
+		fail "user $user in dovecot can read the master password"
+	fi
+done
+# Only protocol sieve, only from the panel's address, only for an existing
+# mailbox (doveadm auth test with the service and remote IP the login
+# would have).
+MPW="$("${DC[@]}" exec -T panel cat /data/agent/dovecot-master | tr -d '[:space:]')"
+[ "${#MPW}" = 64 ] || fail "master password unreadable as root in the panel"
+master_auth() { # service rip user -> "ok" or "fail"
+	if "${DC[@]}" exec -T dovecot doveadm auth test -x "service=$1" -x "rip=$2" "$3*mailbaa-panel" "$MPW" 2>&1 | grep -q 'auth succeeded'; then
+		echo ok
+	else
+		echo fail
+	fi
+}
+[ "$(master_auth sieve 172.31.249.20 ali@ornek.test)" = ok ] || fail "control: master login for sieve from the panel failed"
+[ "$(master_auth imap 172.31.249.20 ali@ornek.test)" = fail ] || fail "master login works for imap"
+[ "$(master_auth smtp 172.31.249.20 ali@ornek.test)" = fail ] || fail "master login works for smtp (SASL)"
+[ "$(master_auth sieve "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q tester)")" ali@ornek.test)" = fail ] ||
+	fail "master login for sieve works from the tester's address"
+[ "$(master_auth sieve 172.31.249.20 yok@ornek.test)" = fail ] || fail "master login works for a mailbox that does not exist"
+rc=0
+t curl -sk --max-time 30 -o /dev/null -u "ali@ornek.test*mailbaa-panel:$MPW" imaps://dovecot/ || rc=$?
+[ "$rc" = 67 ] || fail "IMAPS master login from the tester: curl exit $rc, want 67"
+logs="$("${DC[@]}" logs --no-color 2>&1)"
+if grep -qF "$MPW" <<<"$logs"; then fail "the master password appears in the container logs"; fi
+unset MPW
+
+# :10025 takes only Dovecot's address.
+sw --server postfix:10025 --from ali@ornek.test --to dis@uzak.test --header "Subject: e2e-10025-$RUN_ID"
+r10025="$(reply_after "RCPT TO:")"
+[ "$SW_RC" -ne 0 ] && grep -qE '^554 5\.7\.1 .*Client host rejected: Access denied' <<<"$r10025" ||
+	fail "tester on postfix:10025: want 554 Client host rejected" "$SW_OUT"
+
+# Vacation on from /me; the reply leaves through the relay sink.
+mepage="$(t curl -sk --max-time 30 -c /tmp/mj -b /tmp/mj https://panel/me)" || fail "GET /me"
+ME_CSRF="$(csrf_from <<<"$mepage")"
+[ -n "$ME_CSRF" ] || fail "no csrf on /me" "$mepage"
+grep -q 'ali@ornek.test' <<<"$mepage" || fail "/me does not show the address" "$mepage"
+if grep -q 'Otomatik yanıt hizmetine şu anda ulaşılamıyor' <<<"$mepage"; then fail "/me: ManageSieve unavailable" "$("${DC[@]}" logs --no-color --tail 20 panel dovecot)"; fi
+VAC_SUBJ="Tatildeyim $RUN_ID"
+res="$(t curl -sk --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' -c /tmp/mj -b /tmp/mj \
+	--data-urlencode "csrf=$ME_CSRF" --data-urlencode enabled=on --data-urlencode "subject=$VAC_SUBJ" \
+	--data-urlencode "body=Merhaba \"dostum\",
+.
+2 Ocak'ta dönüyorum." https://panel/me/vacation)"
+[ "$res" = "303 https://panel/me?saved=vacation" ] || fail "POST /me/vacation" "$res $("${DC[@]}" logs --no-color --tail 20 panel)"
+link="$("${DC[@]}" exec -T dovecot readlink /var/vmail/ornek.test/ali/.dovecot.sieve 2>&1)" || fail "no active sieve script for ali" "$link"
+[ "$link" = sieve/mailbaa.sieve ] || fail "active script is $link, want sieve/mailbaa.sieve"
+res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 enabled=1 host=smtpsink port=587 \
+	username=relayuser "password=$RELAY_PW" spf_include=relay.test)"
+[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "relay on for the vacation reply" "$res"
+VAC_FROM="dis-$RUN_ID@disari.test"
+sw --server postfix:25 --from "$VAC_FROM" --to ali@ornek.test --header "Subject: e2e-vacation-$RUN_ID" --body "tatil testi"
+[ "$SW_RC" -eq 0 ] || fail "inbound mail to ali not accepted" "$SW_OUT"
+deadline=$((SECONDS + 60))
+until t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -e --arg to "$VAC_FROM" \
+	'any(.[]; .from == "" and (.rcpt | index($to)))' >/dev/null; do
+	[ "$SECONDS" -ge "$deadline" ] && fail "no vacation reply to $VAC_FROM at the sink" "$(t curl -s http://smtpsink:8025/messages; "${DC[@]}" logs --no-color --tail 30 postfix dovecot)"
+	sleep 1
+done
+reply="$(t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -r --arg to "$VAC_FROM" \
+	'[.[] | select(.from == "" and (.rcpt | index($to)))][0].data' | tr -d '\r')"
+hdrs="$(headers_unfolded <<<"$reply")"
+grep -qE "$(dkim_d_re ornek.test)" <<<"$hdrs" || fail "vacation reply not DKIM-signed d=ornek.test" "$hdrs"
+grep -qx 'From: ali@ornek.test' <<<"$hdrs" || fail "vacation reply From is not ali@ornek.test" "$hdrs"
+grep -q '^Auto-Submitted: auto-replied' <<<"$hdrs" || fail "vacation reply lacks Auto-Submitted" "$hdrs"
+grep -qF "Subject: $VAC_SUBJ" <<<"$hdrs" || fail "vacation reply subject" "$hdrs"
+grep -qE '^Received: from .*\[172\.31\.249\.10\]' <<<"$hdrs" || fail "vacation reply did not come from dovecot's address" "$hdrs"
+grep -q 'postfix/sieve/smtpd.*client=.*\[172\.31\.249\.10\]' <<<"$("${DC[@]}" logs --no-color postfix 2>&1)" ||
+	fail "postfix log has no :10025 (postfix/sieve) client line from dovecot"
+# Vacation off: the script stays (text kept) but nothing is active.
+res="$(t curl -sk --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' -c /tmp/mj -b /tmp/mj \
+	--data-urlencode "csrf=$ME_CSRF" --data-urlencode "subject=$VAC_SUBJ" --data-urlencode "body=x" https://panel/me/vacation)"
+[ "$res" = "303 https://panel/me?saved=vacation" ] || fail "POST /me/vacation (off)" "$res"
+"${DC[@]}" exec -T dovecot test ! -e /var/vmail/ornek.test/ali/.dovecot.sieve || fail "a sieve script is still active after turning vacation off"
+res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 host=smtpsink port=587 username=relayuser password= spf_include=relay.test)"
+[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "relay off after the vacation test" "$res"
+pass "admin creds refused on /me, mailbox creds on /login; mailbox token: admin routes 303 /login, API 401; master user: sieve+panel IP+existing mailbox only, files 640 root:dovecot / 600 panel; :10025 refuses the tester; vacation reply to $VAC_FROM via :10025 signed d=ornek.test; off deactivates"
 
 # ---------------------------------------------------------------------------
 step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"

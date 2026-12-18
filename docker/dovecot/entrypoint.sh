@@ -40,6 +40,41 @@ mv /etc/dovecot/policy.conf.tmp /etc/dovecot/policy.conf
 umask 022
 unset nonce ptok
 
+# Master user for the panel's ManageSieve logins (/me vacation): the panel
+# writes the password 0600 into /data/agent (only root reads it here); the
+# passwd-file gets its hash, usable only from the panel's fixed address
+# (allow_nets) and only by the sieve protocol (dovecot.conf).
+prefix="${MAILBAA_IP_PREFIX:-172.31.250}"
+printf '%s' "$prefix" | grep -qxE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' || {
+	echo "dovecot: MAILBAA_IP_PREFIX '$prefix' is not three octets" >&2
+	exit 1
+}
+until [ -s /data/agent/dovecot-master ]; do
+	echo "dovecot: waiting for /data/agent/dovecot-master"
+	sleep 2
+done
+mpw="$(tr -d '[:space:]' </data/agent/dovecot-master)"
+printf '%s' "$mpw" | grep -qxE '[0-9a-f]{64}' || {
+	echo "dovecot: /data/agent/dovecot-master is not a 64-digit hex password" >&2
+	exit 1
+}
+mhash="$(printf '%s\n%s\n' "$mpw" "$mpw" | doveadm pw -s BLF-CRYPT -r 8)"
+unset mpw
+case "$mhash" in
+'{BLF-CRYPT}$2'*) ;;
+*)
+	echo "dovecot: doveadm pw failed for the master password" >&2
+	exit 1
+	;;
+esac
+umask 077
+printf 'mailbaa-panel:%s::::::allow_nets=%s.20/32\n' "$mhash" "$prefix" >/etc/dovecot/master-users.tmp
+chown root:dovecot /etc/dovecot/master-users.tmp
+chmod 0640 /etc/dovecot/master-users.tmp
+mv /etc/dovecot/master-users.tmp /etc/dovecot/master-users
+umask 022
+unset mhash
+
 # Global sieve scripts (spam into Junk, IMAPSieve learning): compiled here,
 # as root, next to the root-owned sources, so the vmail processes never
 # need to (and cannot) write the binaries. Needs policy.conf (doveconf).
