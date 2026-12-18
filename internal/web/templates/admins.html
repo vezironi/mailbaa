@@ -1,0 +1,79 @@
+{{define "title"}}{{t .Lang "admins.title"}}{{end}}
+{{define "content"}}
+<p><a href="/">{{t .Lang "common.back_domains"}}</a></p>
+<h1>{{t .Lang "admins.title"}}</h1>
+{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{$domains := .Data.Domains}}
+<table>
+  <thead><tr>
+    <th>{{t .Lang "admins.col_username"}}</th>
+    <th>{{t .Lang "admins.col_settings"}}</th>
+    <th>{{t .Lang "admins.col_password"}}</th>
+    <th></th>
+  </tr></thead>
+  <tbody>
+  {{range .Data.Admins}}
+  {{$row := .}}
+  <tr>
+    <td>{{.Admin.Username}}{{if .Self}} <span class="muted">({{t $.Lang "admins.you"}})</span>{{end}}</td>
+    <td>
+      <form method="post" action="/admins/{{.Admin.ID}}">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <select name="role" aria-label="{{t $.Lang "admins.role"}}">
+          <option value="super"{{if eq .Admin.Role "super"}} selected{{end}}>{{t $.Lang "admins.role_super"}}</option>
+          <option value="domain"{{if eq .Admin.Role "domain"}} selected{{end}}>{{t $.Lang "admins.role_domain"}}</option>
+        </select>
+        <select name="active" aria-label="{{t $.Lang "common.status"}}">
+          <option value="1"{{if .Admin.Active}} selected{{end}}>{{t $.Lang "common.active"}}</option>
+          <option value="0"{{if not .Admin.Active}} selected{{end}}>{{t $.Lang "common.inactive"}}</option>
+        </select>
+        <fieldset>
+          <legend>{{t $.Lang "admins.domains"}}</legend>
+          {{range $domains}}
+          <label><input type="checkbox" name="domains" value="{{.ID}}"{{if index $row.Assigned .ID}} checked{{end}}> {{.DisplayName}}</label>
+          {{else}}
+          <span class="muted">{{t $.Lang "admins.no_domains"}}</span>
+          {{end}}
+        </fieldset>
+        <button type="submit">{{t $.Lang "common.save"}}</button>
+      </form>
+    </td>
+    <td>
+      <form method="post" action="/admins/{{.Admin.ID}}/password">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="password" name="password" autocomplete="new-password" aria-label="{{t $.Lang "admins.password"}}" required>
+        <button type="submit">{{t $.Lang "admins.set_password"}}</button>
+      </form>
+    </td>
+    <td>
+      <form method="post" action="/admins/{{.Admin.ID}}/delete">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit">{{t $.Lang "common.delete"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+<h2>{{t .Lang "admins.new"}}</h2>
+<form method="post" action="/admins" class="grid">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="username">{{t .Lang "admins.col_username"}}</label>
+  <input id="username" name="username" value="{{.Data.FormUsername}}" required>
+  <label for="password">{{t .Lang "admins.password"}}</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" required>
+  <label for="role">{{t .Lang "admins.role"}}</label>
+  <select id="role" name="role">
+    <option value="super"{{if eq .Data.FormRole "super"}} selected{{end}}>{{t .Lang "admins.role_super"}}</option>
+    <option value="domain"{{if eq .Data.FormRole "domain"}} selected{{end}}>{{t .Lang "admins.role_domain"}}</option>
+  </select>
+  <fieldset>
+    <legend>{{t .Lang "admins.domains"}}</legend>
+    {{range $domains}}
+    <label><input type="checkbox" name="domains" value="{{.ID}}"> {{.DisplayName}}</label>
+    {{end}}
+    <p class="muted">{{t .Lang "admins.domains_hint"}}</p>
+  </fieldset>
+  <button type="submit">{{t .Lang "admins.create"}}</button>
+</form>
+{{end}}

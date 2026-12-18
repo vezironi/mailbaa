@@ -95,6 +95,11 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /aliases/{id}/delete", s.handleAliasDelete)
 	s.app.HandleFunc("POST /domains/{id}/domain-aliases", s.handleDomainAliasCreate)
 	s.app.HandleFunc("POST /domain-aliases/{id}/delete", s.handleDomainAliasDelete)
+	s.app.HandleFunc("GET /admins", s.handleAdmins)
+	s.app.HandleFunc("POST /admins", s.handleAdminCreate)
+	s.app.HandleFunc("POST /admins/{id}", s.handleAdminUpdate)
+	s.app.HandleFunc("POST /admins/{id}/password", s.handleAdminPassword)
+	s.app.HandleFunc("POST /admins/{id}/delete", s.handleAdminDelete)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
