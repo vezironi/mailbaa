@@ -1,16 +1,53 @@
 #!/usr/bin/env bash
-# End-to-end test of the mailbaa stack (Plan 1, Task 13; DNS wizard and
-# autoconfig steps 11-15: Plan 2, Task 9; spam action and learning step 18d:
-# Plan 3, Task 6; self-service /me and vacation step 18e: Plan 3, Task 7;
-# proxy mode step 21: Plan 3, Task 9, test/e2e/e2e-proxy.sh).
+# End-to-end test of the mailbaa stack (Plans 1-3).
 #
 #   bash test/e2e/e2e.sh        (from the repo root)
 #
 # Brings the stack up under its own compose project with fresh volumes and no
 # published host ports, drives it from a "tester" container (swaks, curl,
 # openssl, jq) on the compose network, and always tears it down with `down -v`.
-# A fake Cloudflare API (test/e2e/cfmock) backs the DNS wizard steps.
+# Test helpers in the overlay (test/e2e/docker-compose.test.yml): tester,
+# cfmock (fake Cloudflare API), smtpsink (smarthost with a throwaway CA).
 # Each step prints PASS/FAIL; the first failure exits non-zero with logs.
+#
+# Steps run in order on one stack; "needs" names state an earlier step left.
+# A step that turns a feature on for its own checks turns it off again unless
+# the table says it stays on.
+#
+#   0    preflight: docker compose >= 2.24
+#   1    stack up (fresh volumes), super admin, ornek.test (ali, veli),
+#        diger.test (ayse)
+#   1b   panel DB private to the panel container
+#   1c   mailbaa-agent token and internal network, static service IPs
+#   2    authenticated submission 587 ali -> veli    (SUBJ2: needed by 3, 20)
+#   3    IMAPS delivery, DKIM d=ornek.test           (needs 2)
+#   4    no open relay on 25
+#   5    587 without AUTH refused
+#   6a-c sender spoofing, DKIM per tenant
+#   7    GTUBE rejected on 25
+#   8    mixed-case recipient
+#   9    new mailbox yeni@ornek.test without reload  (yeni: needed by 17)
+#   10   idle RAM, core stack only (baseline) < 700 MB
+#   11   Cloudflare token (cfmock)                   (CF_TOKEN_ID: 12, 13)
+#   12   DNS wizard preview + apply with SPF merge
+#   13   second preview: nothing to change
+#   14   autoconfig by Host header (creates inactive pasif.test)
+#   15   no panel secrets outside the panel container
+#   16   agent: queue, quota, logs                   (needs mail from 2-8)
+#   17   mailbox delete -> .trash; /queue, /resources (needs 9)
+#   18   API key, bearer-only JSON API               (API_KEY: needed by 22)
+#   18b  smarthost relay via smtpsink (on, then off)
+#   18c  hourly send limit / policy service, panel restart (limit back to 0)
+#   18d  spam action per domain, learning on IMAP move (diger back to reject)
+#   18e  /me self-service, ManageSieve master user, vacation (on, then off)
+#   19   brute-force guard: blocks the tester, then unblocks it (runs after
+#        the mail steps for that reason)
+#   20   backups: scheduled backup (stays on); host backup during deliveries
+#        -> down -v -> restore                       (needs SUBJ2; new session)
+#   21   proxy mode: own compose project, test/e2e/e2e-proxy.sh
+#   22   everything on (relay, send limit, Junk spam map, 2FA admin, API key,
+#        vacation, scheduled backup, agents, guard): idle RAM < 700 MB
+#        (needs the restored stack of 20 and API_KEY of 18)
 set -Eeuo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -29,7 +66,12 @@ ALI_PW='Ali-e2e-Pass1'
 VELI_PW='Veli-e2e-Pass1'
 AYSE_PW='Ayse-e2e-Pass1'
 YENI_PW='Yeni-e2e-Pass1'
+RELAY_PW='Relay-e2e-Pass1' # SINK_PASS in the overlay
 GTUBE='XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X'
+# The stack containers counted for RAM; everything else in the project is a
+# test helper (tester, cfmock, smtpsink).
+STACK_SERVICES="panel postfix dovecot rspamd redis unbound"
+TOTP_SECRET="" # set by step 22 once the admin has 2FA
 
 STEP="setup"
 LOG_SERVICES="panel postfix dovecot rspamd cfmock smtpsink"
@@ -57,7 +99,8 @@ fail() {
 }
 trap 'fail "unexpected command failure at line $LINENO"' ERR
 
-step() { STEP="$1"; echo "=== $STEP"; }
+# step prints the elapsed time of the whole run at each step's start.
+step() { STEP="$1"; printf '=== %s [%dm%02ds]\n' "$STEP" $((SECONDS / 60)) $((SECONDS % 60)); }
 pass() { echo "PASS: $STEP${1:+ ($1)}"; }
 
 # t runs a command in the tester container.
@@ -89,18 +132,22 @@ reply_after() {
 		END { sub(/^<[-~*]* +/, "", got); print got }' <<<"$SW_OUT"
 }
 
-# Panel HTTP helpers (cookie jar lives inside the tester container).
-panel_get() { t curl -sk --max-time 20 -c /tmp/cj -b /tmp/cj "https://panel$1"; }
+# --- Panel HTTP helpers (cookie jars live inside the tester container; the
+# admin session is /tmp/cj).
 csrf_from() { sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n1; }
-# panel_post PATH field=value... ; prints "<status> <redirect_url>"
-panel_post() {
-	local path="$1"
-	shift
+# jar_get JAR PATH: GET https://panel/PATH with that jar.
+jar_get() { t curl -sk --max-time 30 -c "$1" -b "$1" "https://panel$2"; }
+panel_get() { jar_get /tmp/cj "$1"; }
+# jar_post JAR PATH field=value... ; prints "<status> <redirect_url>"
+jar_post() {
+	local jar="$1" path="$2"
+	shift 2
 	local args=() kv
 	for kv in "$@"; do args+=(--data-urlencode "$kv"); done
-	t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' \
-		-c /tmp/cj -b /tmp/cj "${args[@]}" "https://panel$path"
+	t curl -sk --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' \
+		-c "$jar" -b "$jar" "${args[@]}" "https://panel$path"
 }
+panel_post() { jar_post /tmp/cj "$@"; }
 # panel_page PATH field=value... ; POSTs and sets PAGE (body) and PAGE_STATUS.
 # Generous timeout: a DNS apply also runs the domain's DNS health check.
 panel_page() {
@@ -112,6 +159,83 @@ panel_page() {
 		-c /tmp/cj -b /tmp/cj "${args[@]}" "https://panel$path")" || fail "POST $path: curl failed"
 	PAGE_STATUS="${out##*$'\n'}"
 	PAGE="${out%$'\n'*}"
+}
+# expect_303 WHAT RESULT [URL-GLOB]: RESULT of a POST is a 303 (to URL-GLOB).
+expect_303() {
+	# shellcheck disable=SC2254
+	case "$2" in
+	"303 "${3:-*}) ;;
+	*) fail "$1" "$2" ;;
+	esac
+}
+# login_status JAR USER PASS -> HTTP status of POST /login (fresh form CSRF).
+login_status() {
+	local tok
+	tok="$(jar_get "$1" /login | csrf_from)"
+	[ -n "$tok" ] || fail "no csrf on GET /login ($1)"
+	jar_post "$1" /login "csrf=$tok" "username=$2" "password=$3" | cut -d' ' -f1
+}
+# admin_login: a fresh admin session in /tmp/cj (password, then the TOTP
+# code once step 22 turned 2FA on); sets SESSION_CSRF.
+admin_login() {
+	local st tok code res
+	t rm -f /tmp/cj
+	st="$(login_status /tmp/cj admin "$ADMIN_PW")"
+	[ "$st" = 303 ] || fail "admin login: POST /login answered $st"
+	if [ -n "$TOTP_SECRET" ]; then
+		tok="$(jar_get /tmp/cj /login/2fa | csrf_from)"
+		[ -n "$tok" ] || fail "no csrf on GET /login/2fa"
+		code="$(totp_code "$TOTP_SECRET" 1)"
+		res="$(jar_post /tmp/cj /login/2fa "csrf=$tok" "code=${code#* }")"
+		[ "$res" = "303 https://panel/" ] || fail "POST /login/2fa" "$res"
+	fi
+	SESSION_CSRF="$(panel_get /domains/new | csrf_from)"
+	[ -n "$SESSION_CSRF" ] || fail "no session csrf on GET /domains/new after login"
+}
+# me_login JAR ADDRESS PASSWORD -> "<status> <redirect>"; the jar holds mb_me.
+me_login() {
+	local c
+	c="$(jar_get "$1" /me/login | csrf_from)"
+	[ -n "$c" ] || fail "no csrf on GET /me/login"
+	jar_post "$1" /me/login "csrf=$c" "address=$2" "password=$3"
+}
+# me_vacation JAR CSRF field=value...: POST /me/vacation, expects the saved page.
+me_vacation() {
+	local jar="$1" csrf="$2" res
+	shift 2
+	res="$(jar_post "$jar" /me/vacation "csrf=$csrf" "$@")"
+	[ "$res" = "303 https://panel/me?saved=vacation" ] || fail "POST /me/vacation" "$res $("${DC[@]}" logs --no-color --tail 20 panel)"
+}
+# totp_code BASE32-SECRET OFFSET -> "<step> <code>": the RFC 6238 code for the
+# tester's current 30s step + OFFSET (base32, HMAC-SHA1 with openssl).
+totp_code() {
+	# shellcheck disable=SC2016
+	t bash -c '
+		s=$1; while [ $(( ${#s} % 8 )) -ne 0 ]; do s="$s="; done
+		key=$(printf %s "$s" | base32 -d | od -An -v -tx1 | tr -d " \n")
+		step=$(( $(date +%s) / 30 + $2 ))
+		ctr=$(printf %016x "$step")
+		mac=$(printf "$(sed "s/../\\\\x&/g" <<<"$ctr")" | openssl dgst -sha1 -mac HMAC -macopt "hexkey:$key" -r | cut -d" " -f1)
+		off=$(( 0x${mac:39:1} * 2 ))
+		printf "%s %06d\n" "$step" $(( (0x${mac:off:8} & 0x7fffffff) % 1000000 ))' _ "$1" "$2"
+}
+# relay_set on|off: the smarthost relay to smtpsink (settings page).
+relay_set() {
+	local res
+	if [ "$1" = on ]; then
+		res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 enabled=1 host=smtpsink port=587 \
+			username=relayuser "password=$RELAY_PW" spf_include=relay.test)"
+	else
+		res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 host=smtpsink port=587 \
+			username=relayuser password= spf_include=relay.test)"
+	fi
+	[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "relay $1: POST /settings/relay" "$res"
+}
+# set_domain ID field=value...: POST the domain form (303 expected).
+set_domain() {
+	local id="$1"
+	shift
+	expect_303 "POST /domains/$id $*" "$(panel_post "/domains/$id" "csrf=$SESSION_CSRF" "$@")"
 }
 # tr_rows KIND: the <tr> blocks of a DNS preview page ($PAGE) of that kind.
 tr_rows() { awk -v k="<tr class=\"kind-$1\">" 'index($0, k) { f = 1 } f { print } f && /<\/tr>/ { f = 0 }' <<<"$PAGE"; }
@@ -128,35 +252,77 @@ create_domain() { # name -> echoes id
 	esac
 }
 create_mailbox() { # domain_id local_part password
-	local res
-	res="$(panel_post "/domains/$1/mailboxes" "csrf=$SESSION_CSRF" "local_part=$2" \
-		"password=$3" "display_name=$2" "quota=1024")"
-	case "$res" in
-	"303 "*) ;;
-	*) fail "create mailbox $2 in domain $1" "$res" ;;
-	esac
+	expect_303 "create mailbox $2 in domain $1" "$(panel_post "/domains/$1/mailboxes" "csrf=$SESSION_CSRF" \
+		"local_part=$2" "password=$3" "display_name=$2" "quota=1024")"
 }
 
+# --- Mail helpers.
+# submit_ali SUBJECT [TO]: ali@ornek.test submits on 587 (to veli by default).
+submit_ali() {
+	sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+		--from ali@ornek.test --to "${2:-veli@ornek.test}" --header "Subject: $1" --body "e2e"
+}
 # IMAP helpers (IMAPS 993, self-signed cert).
-imap_uids() { # user pass subject -> UIDs (space separated, maybe empty)
-	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/INBOX" \
-		-X "UID SEARCH SUBJECT \"$3\"" | tr -d '\r' | sed -n 's/^\* SEARCH *//p'
+imap_uids_in() { # user pass mailbox subject -> UIDs (space separated, maybe empty)
+	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/$3" \
+		-X "UID SEARCH SUBJECT \"$4\"" | tr -d '\r' | sed -n 's/^\* SEARCH *//p'
 }
-imap_fetch() { # user pass uid -> full message
-	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/INBOX;UID=$3" | tr -d '\r'
+imap_uids() { imap_uids_in "$1" "$2" INBOX "$3"; }
+imap_fetch_in() { # user pass mailbox uid -> full message
+	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/$3;UID=$4" | tr -d '\r'
 }
-# wait_mail user pass subject seconds -> sets MAIL_UID or fails
-wait_mail() {
-	local deadline=$((SECONDS + $4)) uids
+imap_fetch() { imap_fetch_in "$1" "$2" INBOX "$3"; }
+imap_move() { # user pass from uid to
+	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/$3" -X "UID MOVE $4 $5" >/dev/null ||
+		fail "IMAP MOVE $3 -> $5 for $1"
+}
+imap_rc() { # user pass -> curl exit code (0 ok, 67 login denied)
+	local rc=0
+	t curl -sk --max-time 30 -o /dev/null -u "$1:$2" "imaps://dovecot/" || rc=$?
+	echo "$rc"
+}
+# wait_mail_in user pass mailbox subject seconds -> sets MAIL_UID or fails
+wait_mail_in() {
+	local deadline=$((SECONDS + $5)) uids
 	while :; do
-		uids="$(imap_uids "$1" "$2" "$3" || true)"
+		uids="$(imap_uids_in "$1" "$2" "$3" "$4" || true)"
 		if [ -n "${uids// /}" ]; then
 			MAIL_UID="${uids%% *}"
 			return 0
 		fi
-		[ "$SECONDS" -ge "$deadline" ] && fail "no message '$3' in $1 INBOX after $4s"
+		[ "$SECONDS" -ge "$deadline" ] && fail "no message '$4' in $1 $3 after $5s"
 		sleep 1
 	done
+}
+wait_mail() { wait_mail_in "$1" "$2" INBOX "$3" "$4"; }
+# sink_wait SECONDS WHAT JQ-ARGS...: waits until the relay sink's message list
+# matches the jq filter (the last argument; --arg pairs before it).
+sink_wait() {
+	local deadline=$((SECONDS + $1)) what="$2"
+	shift 2
+	until t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -e "$@" >/dev/null; do
+		[ "$SECONDS" -ge "$deadline" ] && fail "sink: $what" "$(t curl -s http://smtpsink:8025/messages; "${DC[@]}" logs --no-color --tail 30 postfix dovecot)"
+		sleep 1
+	done
+}
+# jq filters for sink_wait: ali's mail relayed with AUTH over TLS (--arg s
+# SUBJECT); a vacation reply, null sender (--arg to ADDRESS).
+# shellcheck disable=SC2016
+RELAYED_JQ='any(.[]; .auth_user == "relayuser" and .tls and .from == "ali@ornek.test" and (.rcpt | index("dis@uzak.test")) and (.data | contains($s)))'
+# shellcheck disable=SC2016
+VAC_JQ='any(.[]; .from == "" and (.rcpt | index($to)))'
+rspamd_log_wait() { # fixed-string seconds -> waits for it in the rspamd log
+	local deadline=$((SECONDS + $2))
+	until grep -qF "$1" <<<"$("${DC[@]}" logs --no-color rspamd 2>&1)"; do
+		[ "$SECONDS" -ge "$deadline" ] && fail "rspamd log has no '$1' after $2s" "$("${DC[@]}" logs --no-color --tail 30 dovecot 2>&1)"
+		sleep 1
+	done
+}
+spam_to() { # to subject [extra swaks args] (port 25, forced score 20)
+	local to="$1" subj="$2"
+	shift 2
+	sw --server postfix:25 --from x@disari.test --to "$to" --header "Subject: $subj" \
+		--add-header "X-Mailbaa-E2E: spam" --body "spam action test" "$@"
 }
 # headers_unfolded: message on stdin -> header lines with continuations joined
 headers_unfolded() {
@@ -167,12 +333,53 @@ headers_unfolded() {
 }
 dkim_d_re() { printf '^DKIM-Signature:.*[;[:space:]]d=%s([;[:space:]]|$)' "${1//./\\.}"; }
 
+# --- Container helpers.
+svc_ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q "$1")"; }
+agent_ping_ok() { # role -> fails unless the agent answers 200 with the token
+	local out
+	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$1" 2>&1)" || fail "agent-ping $1" "$out"
+	[ "$out" = 200 ] || fail "$1 agent with token: $out, want 200"
+}
 wait_port() { # host port seconds
 	local deadline=$((SECONDS + $3))
 	until t bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; do
 		[ "$SECONDS" -ge "$deadline" ] && fail "$1:$2 not reachable after $3s"
 		sleep 1
 	done
+}
+# mem_measure: docker stats of every running container in the project that is
+# not a test helper; they must be exactly STACK_SERVICES. Sets MEM_STATS
+# (one "service usage" line each) and MEM_TOTAL (MB, 10^6 bytes).
+mem_measure() {
+	local ps ids svcs
+	ps="$(docker ps --filter "label=com.docker.compose.project=$PROJECT" \
+		--format '{{.ID}} {{.Label "com.docker.compose.service"}}' | awk '$2 !~ /^(tester|cfmock|smtpsink)$/')"
+	svcs="$(awk '{ print $2 }' <<<"$ps" | sort | tr '\n' ' ')"
+	[ "$svcs" = "$(tr ' ' '\n' <<<"$STACK_SERVICES" | grep . | sort | tr '\n' ' ')" ] ||
+		fail "project containers to measure are '$svcs', want '$STACK_SERVICES'" "$("${DC[@]}" ps 2>&1 || true)"
+	ids="$(awk '{ print $1 }' <<<"$ps")"
+	# shellcheck disable=SC2086
+	MEM_STATS="$(docker stats --no-stream --format '{{.ID}} {{.MemUsage}}' $ids | awk '
+		NR == FNR { svc[$1] = $2; next }
+		{ print svc[$1], $2 }' <(printf '%s\n' "$ps") - | sort)"
+	MEM_TOTAL="$(awk '{
+		v = $2; num = v; sub(/[A-Za-z]+$/, "", num); unit = v; sub(/^[0-9.]+/, "", unit)
+		m = 1
+		if (unit == "KiB") m = 1024; else if (unit == "MiB") m = 1048576; else if (unit == "GiB") m = 1073741824
+		else if (unit == "kB") m = 1e3; else if (unit == "MB") m = 1e6; else if (unit == "GB") m = 1e9
+		tot += num * m
+	} END { printf "%.1f", tot / 1e6 }' <<<"$MEM_STATS")"
+	[ "$(wc -l <<<"$MEM_STATS")" -eq "$(wc -w <<<"$STACK_SERVICES")" ] || fail "docker stats rows" "$MEM_STATS"
+	printf '%s\n' "$MEM_STATS"
+	echo "total ${MEM_TOTAL} MB"
+}
+# mem_assert_idle LABEL: idles 60s, measures, asserts the total < 700 MB.
+mem_assert_idle() {
+	echo "idling 60s..."
+	sleep 60
+	mem_measure
+	awk -v t="$MEM_TOTAL" 'BEGIN { exit !(t > 0 && t < 700) }' ||
+		fail "$1: idle memory ${MEM_TOTAL} MB is not < 700 MB" "$MEM_STATS"
 }
 
 # ---------------------------------------------------------------------------
@@ -210,12 +417,7 @@ out="$(printf '%s\n' "$ADMIN_PW" | "${DC[@]}" exec -T panel mailbaa admin create
 	-db /data/db/mailbaa.db -username admin -password-stdin -role super 2>&1)" ||
 	fail "mailbaa admin create" "$out"
 
-login_csrf="$(panel_get /login | csrf_from)"
-[ -n "$login_csrf" ] || fail "no csrf on GET /login"
-res="$(panel_post /login "csrf=$login_csrf" "username=admin" "password=$ADMIN_PW")"
-[ "${res%% *}" = 303 ] || fail "POST /login" "$res"
-SESSION_CSRF="$(panel_get /domains/new | csrf_from)"
-[ -n "$SESSION_CSRF" ] || fail "no session csrf on GET /domains/new"
+admin_login
 
 ORNEK_ID="$(create_domain ornek.test)"
 create_mailbox "$ORNEK_ID" ali "$ALI_PW"
@@ -261,19 +463,18 @@ for pair in postfix:postfix dovecot:dovecot dovecot:dovenull; do
 	grep -q "Permission denied" <<<"$out" || fail "$svc/$user: unexpected output reading the token" "$out"
 done
 for role in postfix dovecot; do
-	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" 2>&1)" || fail "agent-ping $role" "$out"
-	[ "$out" = 200 ] || fail "$role agent with token: $out, want 200"
+	agent_ping_ok "$role"
 	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" -no-token 2>&1)" || fail "agent-ping $role -no-token" "$out"
 	[ "$out" = 401 ] || fail "$role agent without token: $out, want 401"
 	"${DC[@]}" exec -T "$role" sh -c 'touch /data/agent/x' >/dev/null 2>&1 && fail "$role can write /data/agent"
 done
 "${DC[@]}" exec -T rspamd sh -c 'test ! -e /data/agent' || fail "rspamd sees /data/agent"
-if docker compose -f docker-compose.yml config 2>/dev/null | grep -q 8700; then
+if grep -q 8700 <<<"$(docker compose -f docker-compose.yml config 2>/dev/null)"; then
 	fail "port 8700 appears in the base compose config (must never be published)"
 fi
 for pair in panel:20 dovecot:10 postfix:30 rspamd:40; do
 	svc="${pair%%:*}"
-	ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q "$svc")")"
+	ip="$(svc_ip "$svc")"
 	[ "$ip" = "172.31.249.${pair##*:}" ] || fail "$svc has IP $ip, want 172.31.249.${pair##*:}"
 done
 pass "token 600 5002:5002, unreadable by postfix/dovecot/dovenull; agents: 200 with token, 401 without; static IPs"
@@ -281,8 +482,7 @@ pass "token 600 5002:5002, unreadable by postfix/dovecot/dovenull; agents: 200 w
 # ---------------------------------------------------------------------------
 step "2. authenticated submission on 587 (ali -> veli)"
 SUBJ2="e2e-step2-$RUN_ID"
-sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
-	--from ali@ornek.test --to veli@ornek.test --header "Subject: $SUBJ2" --body "step 2"
+submit_ali "$SUBJ2"
 [ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" ||
 	fail "expected 250 queued" "$SW_OUT"
 pass "250 queued"
@@ -338,8 +538,7 @@ step "6c. cross-tenant header From (ali as ceo@diger.test) not signed for diger.
 # session can sign. (Rspamd signs with the header-From domain only; with a
 # foreign From it signs nothing, so the spoof itself carries no d=ornek.test.)
 SUBJ6C0="e2e-step6c-ctl-$RUN_ID"
-sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
-	--from ali@ornek.test --to ayse@diger.test --header "Subject: $SUBJ6C0" --body "6c control"
+submit_ali "$SUBJ6C0" ayse@diger.test
 [ "$SW_RC" -eq 0 ] || fail "ali control submission failed" "$SW_OUT"
 wait_mail ayse@diger.test "$AYSE_PW" "$SUBJ6C0" 30
 hdrs="$(imap_fetch ayse@diger.test "$AYSE_PW" "$MAIL_UID" | headers_unfolded)"
@@ -410,25 +609,11 @@ t_mail=$(($(ms) - t0))
 pass "RCPT accepted after ${t_rcpt}ms, IMAPS login after ${t_login}ms, message in INBOX after ${t_mail}ms"
 
 # ---------------------------------------------------------------------------
-step "10. idle RAM of the 6 stack containers < 700 MB"
-echo "idling 60s..."
-sleep 60
-ids="$("${DC[@]}" ps -q panel postfix dovecot rspamd redis unbound)"
-n="$(wc -w <<<"$ids")"
-[ "$n" -eq 6 ] || fail "expected 6 running stack containers, got $n" "$("${DC[@]}" ps 2>&1 || true)"
-# shellcheck disable=SC2086
-stats="$(docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' $ids)"
-printf '%s\n' "$stats"
-total_mb="$(awk '{
-	v = $2; num = v; sub(/[A-Za-z]+$/, "", num); unit = v; sub(/^[0-9.]+/, "", unit)
-	m = 1
-	if (unit == "KiB") m = 1024; else if (unit == "MiB") m = 1048576; else if (unit == "GiB") m = 1073741824
-	else if (unit == "kB") m = 1e3; else if (unit == "MB") m = 1e6; else if (unit == "GB") m = 1e9
-	tot += num * m
-} END { printf "%.1f", tot / 1e6 }' <<<"$stats")"
-awk -v t="$total_mb" 'BEGIN { exit !(t > 0 && t < 700) }' ||
-	fail "idle memory ${total_mb} MB is not < 700 MB" "$stats"
-pass "total ${total_mb} MB"
+step "10. core baseline: idle RAM of the 6 stack containers < 700 MB"
+# Before any Plan 3 feature is configured; step 22 measures everything on.
+mem_assert_idle "core stack"
+CORE_STATS="$MEM_STATS" CORE_TOTAL="$MEM_TOTAL"
+pass "total ${MEM_TOTAL} MB"
 
 # ---------------------------------------------------------------------------
 # Steps 11-13 drive the DNS wizard against the fake Cloudflare API (cfmock,
@@ -552,8 +737,7 @@ grep -q '<port>993</port>' <<<"$AC" && grep -q '<hostname>mail.ornek.test</hostn
 PASIF_ID="$(create_domain pasif.test)"
 ac autoconfig.pasif.test
 [ "$AC_STATUS" = 200 ] || fail "autoconfig.pasif.test while active: HTTP $AC_STATUS" "$AC"
-res="$(panel_post "/domains/$PASIF_ID" "csrf=$SESSION_CSRF" "active=0")"
-[ "${res%% *}" = 303 ] || fail "deactivate pasif.test" "$res"
+set_domain "$PASIF_ID" active=0
 for host in autoconfig.yok.test autoconfig.pasif.test; do
 	ac "$host"
 	[ "$AC_STATUS" = 404 ] || fail "$host: HTTP $AC_STATUS, want 404" "$AC"
@@ -645,12 +829,9 @@ pass "key ${API_KEY:0:7}…: 200 JSON with ornek.test; no key 401; cookie only 4
 
 # ---------------------------------------------------------------------------
 step "18b. smarthost relay: settings page, Postfix config, mail leaves through the CA-verified sink with AUTH"
-RELAY_PW='Relay-e2e-Pass1'
 panel_page /settings/relay
 [ "$PAGE_STATUS" = 200 ] || fail "GET /settings/relay: HTTP $PAGE_STATUS" "$PAGE"
-res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 enabled=1 host=smtpsink port=587 \
-	username=relayuser "password=$RELAY_PW" spf_include=relay.test)"
-[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "POST /settings/relay" "$res"
+relay_set on
 rh="$("${DC[@]}" exec -T postfix postconf -h relayhost smtp_tls_security_level smtp_sasl_auth_enable 2>&1)" || fail "postconf" "$rh"
 [ "$rh" = $'[smtpsink]:587\nsecure\nyes' ] || fail "postfix relay settings" "$rh"
 perm="$("${DC[@]}" exec -T postfix stat -c '%a %U:%G' /etc/postfix/relay /etc/postfix/relay/sasl_passwd /etc/postfix/relay/sasl_passwd.lmdb 2>&1)" ||
@@ -662,22 +843,15 @@ panel_page /settings/relay
 if grep -qF "$RELAY_PW" <<<"$PAGE"; then fail "relay password shown on the settings page"; fi
 grep -q 'value="smtpsink"' <<<"$PAGE" || fail "relay host not shown" "$PAGE"
 SUBJR="e2e-relay-$RUN_ID"
-sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
-	--from ali@ornek.test --to dis@uzak.test --header "Subject: $SUBJR" --body "via relay"
+submit_ali "$SUBJR" dis@uzak.test
 [ "$SW_RC" -eq 0 ] || fail "send to dis@uzak.test" "$SW_OUT"
-deadline=$((SECONDS + 60))
-until t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -e --arg s "$SUBJR" \
-	'any(.[]; .auth_user == "relayuser" and .tls and .from == "ali@ornek.test" and (.rcpt | index("dis@uzak.test")) and (.data | contains($s)))' >/dev/null; do
-	[ "$SECONDS" -ge "$deadline" ] && fail "sink did not receive '$SUBJR' with AUTH" "$(t curl -s http://smtpsink:8025/messages; "${DC[@]}" logs --no-color --tail 20 postfix)"
-	sleep 1
-done
+sink_wait 60 "did not receive '$SUBJR' with AUTH" --arg s "$SUBJR" "$RELAYED_JQ"
 dpage="$(panel_get "/domains/$ORNEK_ID/dns")"
 grep -q 'v=spf1 mx include:relay.test -all' <<<"$dpage" || fail "DNS wizard SPF lacks include:relay.test" "$dpage"
 logs="$("${DC[@]}" logs --no-color 2>&1)"
 if grep -qF "$RELAY_PW" <<<"$logs"; then fail "the relay password appears in the container logs"; fi
 # Off again: relayhost cleared, password files removed.
-res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 host=smtpsink port=587 username=relayuser password= spf_include=relay.test)"
-[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "disable relay" "$res"
+relay_set off
 rh="$("${DC[@]}" exec -T postfix postconf -h relayhost smtp_tls_security_level 2>&1)" || fail "postconf" "$rh"
 [ "$rh" = $'\nmay' ] || fail "relay not cleared" "$rh"
 "${DC[@]}" exec -T postfix test ! -e /etc/postfix/relay/sasl_passwd || fail "sasl_passwd left after disabling"
@@ -693,12 +867,7 @@ step "18c. hourly send limit: 3rd message 451 4.7.1; panel down -> DUNNO; counte
 # Only Postfix's address may ask the policy service.
 out="$(t bash -c 'exec 3<>/dev/tcp/panel/10031; printf "request=smtpd_access_policy\nprotocol_state=END-OF-MESSAGE\nsasl_username=ali@ornek.test\n\n" >&3; timeout 5 cat <&3' 2>&1 || true)"
 if grep -q 'action=' <<<"$out"; then fail "policy service answered the tester" "$out"; fi
-res="$(panel_post "/domains/$ORNEK_ID" "csrf=$SESSION_CSRF" send_limit_per_hour=2)"
-case "$res" in "303 "*) ;; *) fail "set send_limit_per_hour=2" "$res" ;; esac
-send_ali() { # subject
-	sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
-		--from ali@ornek.test --to veli@ornek.test --header "Subject: $1" --body "limit test"
-}
+set_domain "$ORNEK_ID" send_limit_per_hour=2
 # More recipients than the whole limit: permanent reject, nothing counted.
 sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
 	--from ali@ornek.test --to veli@ornek.test,ayse@diger.test,ali@ornek.test --header "Subject: e2e-limit-big-$RUN_ID" --body "too many"
@@ -707,10 +876,10 @@ reply="$(reply_after '[.]$')"
 	fail "3 recipients with limit 2: want 554 5.7.1, got '$reply'" "$SW_OUT"
 REJECT_REPLY="$reply"
 for i in 1 2; do
-	send_ali "e2e-limit-$i-$RUN_ID"
+	submit_ali "e2e-limit-$i-$RUN_ID"
 	[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" || fail "send $i under the limit" "$SW_OUT"
 done
-send_ali "e2e-limit-3-$RUN_ID"
+submit_ali "e2e-limit-3-$RUN_ID"
 reply="$(reply_after '[.]$')"
 [ "$SW_RC" -ne 0 ] && grep -qE '^451 4\.7\.1 ' <<<"$reply" && grep -qF 'Saatlik gönderim limiti aşıldı' <<<"$reply" || fail "3rd send: want 451 4.7.1, got '$reply'" "$SW_OUT"
 grep -qF "policy: send limit reached login=ali@ornek.test" <<<"$("${DC[@]}" logs --no-color panel 2>&1)" ||
@@ -718,55 +887,23 @@ grep -qF "policy: send limit reached login=ali@ornek.test" <<<"$("${DC[@]}" logs
 # Panel down: Postfix's default_action lets the mail through.
 "${DC[@]}" stop panel >/dev/null 2>&1 || fail "docker compose stop panel"
 t0=$SECONDS
-send_ali "e2e-limit-down-$RUN_ID"
+submit_ali "e2e-limit-down-$RUN_ID"
 took=$((SECONDS - t0))
 [ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" || fail "send with the panel down" "$SW_OUT"
 "${DC[@]}" start panel >/dev/null 2>&1 || fail "docker compose start panel"
 wait_port panel 443 60
 wait_port panel 10031 60
 # The counters came back from the panel DB: still over the limit.
-send_ali "e2e-limit-4-$RUN_ID"
+submit_ali "e2e-limit-4-$RUN_ID"
 reply="$(reply_after '[.]$')"
 [ "$SW_RC" -ne 0 ] && grep -qE '^451 4\.7\.1 ' <<<"$reply" || fail "after the panel restart: want 451 4.7.1, got '$reply'" "$SW_OUT"
-res="$(panel_post "/domains/$ORNEK_ID" "csrf=$SESSION_CSRF" send_limit_per_hour=0)"
-case "$res" in "303 "*) ;; *) fail "set send_limit_per_hour=0" "$res" ;; esac
-send_ali "e2e-limit-5-$RUN_ID"
+set_domain "$ORNEK_ID" send_limit_per_hour=0
+submit_ali "e2e-limit-5-$RUN_ID"
 [ "$SW_RC" -eq 0 ] || fail "send after removing the limit" "$SW_OUT"
 pass "3 rcpts -> '$REJECT_REPLY'; 2 sent, 3rd 451; panel down -> 250 in ${took}s; after restart still 451; limit 0 -> sent; tester refused on :10031"
 
 # ---------------------------------------------------------------------------
 step "18d. spam action per domain: reject (554) vs Junk; X-Spam -> Junk; learning on IMAP move"
-# Mailbox-aware IMAP helpers.
-imap_uids_in() { # user pass mailbox subject -> UIDs
-	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/$3" \
-		-X "UID SEARCH SUBJECT \"$4\"" | tr -d '\r' | sed -n 's/^\* SEARCH *//p'
-}
-wait_mail_in() { # user pass mailbox subject seconds -> MAIL_UID
-	local deadline=$((SECONDS + $5)) uids
-	while :; do
-		uids="$(imap_uids_in "$1" "$2" "$3" "$4" || true)"
-		if [ -n "${uids// /}" ]; then
-			MAIL_UID="${uids%% *}"
-			return 0
-		fi
-		[ "$SECONDS" -ge "$deadline" ] && fail "no message '$4' in $1 $3 after $5s"
-		sleep 1
-	done
-}
-rspamd_log_wait() { # fixed-string seconds -> waits for it in the rspamd log
-	local deadline=$((SECONDS + $2))
-	until "${DC[@]}" logs --no-color rspamd 2>&1 | grep -qF "$1"; do
-		[ "$SECONDS" -ge "$deadline" ] && fail "rspamd log has no '$1' after $2s" "$("${DC[@]}" logs --no-color --tail 30 dovecot 2>&1)"
-		sleep 1
-	done
-}
-spam_to() { # to subject [extra swaks args] (port 25, forced score 20)
-	local to="$1" subj="$2"
-	shift 2
-	sw --server postfix:25 --from x@disari.test --to "$to" --header "Subject: $subj" \
-		--add-header "X-Mailbaa-E2E: spam" --body "spam action test" "$@"
-}
-
 # The controller and the settings map are internal: tester refused.
 code="$(t curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://rspamd:11334/stat)"
 [ "$code" = 401 ] || fail "rspamd controller from the tester: HTTP $code, want 401"
@@ -786,8 +923,7 @@ REJ_REPLY="$reply"
 # diger.test -> Junk (from the domain page). Rspamd polls the map.
 page="$(panel_get "/domains/$DIGER_ID")"
 grep -q 'name="spam_action"' <<<"$page" || fail "no spam action field on the domain page"
-res="$(panel_post "/domains/$DIGER_ID" "csrf=$SESSION_CSRF" spam_action=junk)"
-case "$res" in "303 "*) ;; *) fail "set spam_action=junk" "$res" ;; esac
+set_domain "$DIGER_ID" spam_action=junk
 # Every rspamd worker must have the new map: retry the real thing (each
 # refused attempt delivers nothing) until the milter accepts it.
 SUBJJ="e2e-spam-junk-$RUN_ID"
@@ -803,7 +939,7 @@ took=$((SECONDS - t0))
 
 # Junk domain: delivered into Junk with X-Spam: Yes.
 wait_mail_in ayse@diger.test "$AYSE_PW" Junk "$SUBJJ" 30
-hdrs="$(t curl -sk --max-time 20 -u "ayse@diger.test:$AYSE_PW" "imaps://dovecot/Junk;UID=$MAIL_UID" | tr -d '\r' | headers_unfolded)"
+hdrs="$(imap_fetch_in ayse@diger.test "$AYSE_PW" Junk "$MAIL_UID" | headers_unfolded)"
 grep -qx 'X-Spam: Yes' <<<"$hdrs" || fail "message in Junk has no 'X-Spam: Yes'" "$hdrs"
 [ -z "$(imap_uids ayse@diger.test "$AYSE_PW" "$SUBJJ")" ] || fail "spam also in ayse's INBOX"
 
@@ -832,48 +968,34 @@ sw --server postfix:25 --from x@disari.test --to veli@ornek.test --header "Subje
 	--header "Message-Id: <$MID>" --body "$LEARN_BODY"
 [ "$SW_RC" -eq 0 ] || fail "learning test message not accepted" "$SW_OUT"
 wait_mail_in veli@ornek.test "$VELI_PW" INBOX "$SUBJL" 30
-t curl -sk --max-time 20 -u "veli@ornek.test:$VELI_PW" "imaps://dovecot/INBOX" -X "UID MOVE $MAIL_UID Junk" >/dev/null ||
-	fail "IMAP MOVE INBOX -> Junk"
+imap_move veli@ornek.test "$VELI_PW" INBOX "$MAIL_UID" Junk
 rspamd_log_wait "learned message as spam: $MID" 30
 wait_mail_in veli@ornek.test "$VELI_PW" Junk "$SUBJL" 10
-t curl -sk --max-time 20 -u "veli@ornek.test:$VELI_PW" "imaps://dovecot/Junk" -X "UID MOVE $MAIL_UID INBOX" >/dev/null ||
-	fail "IMAP MOVE Junk -> INBOX"
+imap_move veli@ornek.test "$VELI_PW" Junk "$MAIL_UID" INBOX
 rspamd_log_wait "learned message as ham: $MID" 30
 learned="$("${DC[@]}" exec -T rspamd rspamc stat | sed -n 's/^Messages learned: //p' | tr -d '\r')"
 [ "${learned:-0}" -ge 2 ] || fail "rspamc stat: Messages learned = '$learned', want >= 2"
 # Junk -> Trash: no ham learning.
 wait_mail_in veli@ornek.test "$VELI_PW" Junk "$SUBJM" 10
-t curl -sk --max-time 20 -u "veli@ornek.test:$VELI_PW" "imaps://dovecot/Junk" -X "UID MOVE $MAIL_UID Trash" >/dev/null ||
-	fail "IMAP MOVE Junk -> Trash"
+imap_move veli@ornek.test "$VELI_PW" Junk "$MAIL_UID" Trash
 wait_mail_in veli@ornek.test "$VELI_PW" Trash "$SUBJM" 10
 sleep 3
-if "${DC[@]}" logs --no-color rspamd 2>&1 | grep -qF "learned message as ham: $MID_M"; then
+if grep -qF "learned message as ham: $MID_M" <<<"$("${DC[@]}" logs --no-color rspamd 2>&1)"; then
 	fail "Junk -> Trash was learned as ham"
 fi
-if "${DC[@]}" logs --no-color dovecot 2>&1 | grep -qiE 'sieve.*(error|failed)'; then
+if grep -qiE 'sieve.*(error|failed)' <<<"$("${DC[@]}" logs --no-color dovecot 2>&1)"; then
 	fail "sieve errors in the dovecot log" "$("${DC[@]}" logs --no-color dovecot 2>&1 | grep -iE 'sieve.*(error|failed)' | tail -5)"
 fi
-res="$(panel_post "/domains/$DIGER_ID" "csrf=$SESSION_CSRF" spam_action=reject)"
-case "$res" in "303 "*) ;; *) fail "set spam_action=reject" "$res" ;; esac
+set_domain "$DIGER_ID" spam_action=reject
 pass "reject domain -> '$REJ_REPLY'; Junk domain active in rspamd after ${took}s, spam in Junk with X-Spam: Yes, GTUBE still 554; mixed rcpts -> both Junk; MOVE into Junk -> learned spam, out -> ham, to Trash -> nothing; controller 401 and map 403 for the tester"
 
 # ---------------------------------------------------------------------------
 step "18e. self-service /me: mailbox-only login, vacation via ManageSieve master user, DKIM-signed reply via :10025"
-# me_login JAR ADDRESS PASSWORD -> "<status> <redirect>"; the jar holds mb_me.
-me_login() {
-	local c
-	c="$(t curl -sk --max-time 20 -c "$1" -b "$1" https://panel/me/login | csrf_from)"
-	[ -n "$c" ] || fail "no csrf on GET /me/login"
-	t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -c "$1" -b "$1" \
-		--data-urlencode "csrf=$c" --data-urlencode "address=$2" --data-urlencode "password=$3" https://panel/me/login
-}
 # Admin credentials never open /me; mailbox credentials never open /login.
 res="$(me_login /tmp/mj0 admin "$ADMIN_PW")"
 [ "${res%% *}" = 200 ] || fail "/me login with the admin's credentials: $res, want 200 (refused)"
 if [ -n "$(t awk '$6 == "mb_me" { print $7 }' /tmp/mj0)" ]; then fail "/me login with admin credentials set mb_me"; fi
-login_csrf="$(t curl -sk --max-time 20 -c /tmp/cj3 -b /tmp/cj3 https://panel/login | csrf_from)"
-code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj3 -b /tmp/cj3 \
-	--data-urlencode "csrf=$login_csrf" --data-urlencode username=ali@ornek.test --data-urlencode "password=$ALI_PW" https://panel/login)"
+code="$(login_status /tmp/cj3 ali@ornek.test "$ALI_PW")"
 [ "$code" = 200 ] || fail "admin login with mailbox credentials: HTTP $code, want 200 (refused)"
 if [ -n "$(t awk '$6 == "mb_session" { print $7 }' /tmp/cj3)" ]; then fail "admin login with mailbox credentials set mb_session"; fi
 res="$(me_login /tmp/mj ali@ornek.test "$ALI_PW")"
@@ -911,7 +1033,7 @@ done
 MPW="$("${DC[@]}" exec -T panel cat /data/agent/dovecot-master | tr -d '[:space:]')"
 [ "${#MPW}" = 64 ] || fail "master password unreadable as root in the panel"
 master_auth() { # service rip user -> "ok" or "fail"
-	if "${DC[@]}" exec -T dovecot doveadm auth test -x "service=$1" -x "rip=$2" "$3*mailbaa-panel" "$MPW" 2>&1 | grep -q 'auth succeeded'; then
+	if grep -q 'auth succeeded' <<<"$("${DC[@]}" exec -T dovecot doveadm auth test -x "service=$1" -x "rip=$2" "$3*mailbaa-panel" "$MPW" 2>&1)"; then
 		echo ok
 	else
 		echo fail
@@ -920,7 +1042,7 @@ master_auth() { # service rip user -> "ok" or "fail"
 [ "$(master_auth sieve 172.31.249.20 ali@ornek.test)" = ok ] || fail "control: master login for sieve from the panel failed"
 [ "$(master_auth imap 172.31.249.20 ali@ornek.test)" = fail ] || fail "master login works for imap"
 [ "$(master_auth smtp 172.31.249.20 ali@ornek.test)" = fail ] || fail "master login works for smtp (SASL)"
-[ "$(master_auth sieve "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q tester)")" ali@ornek.test)" = fail ] ||
+[ "$(master_auth sieve "$(svc_ip tester)" ali@ornek.test)" = fail ] ||
 	fail "master login for sieve works from the tester's address"
 [ "$(master_auth sieve 172.31.249.20 yok@ornek.test)" = fail ] || fail "master login works for a mailbox that does not exist"
 rc=0
@@ -937,32 +1059,23 @@ r10025="$(reply_after "RCPT TO:")"
 	fail "tester on postfix:10025: want 554 Client host rejected" "$SW_OUT"
 
 # Vacation on from /me; the reply leaves through the relay sink.
-mepage="$(t curl -sk --max-time 30 -c /tmp/mj -b /tmp/mj https://panel/me)" || fail "GET /me"
+mepage="$(jar_get /tmp/mj /me)" || fail "GET /me"
 ME_CSRF="$(csrf_from <<<"$mepage")"
 [ -n "$ME_CSRF" ] || fail "no csrf on /me" "$mepage"
 grep -q 'ali@ornek.test' <<<"$mepage" || fail "/me does not show the address" "$mepage"
 if grep -q 'Otomatik yanıt hizmetine şu anda ulaşılamıyor' <<<"$mepage"; then fail "/me: ManageSieve unavailable" "$("${DC[@]}" logs --no-color --tail 20 panel dovecot)"; fi
 VAC_SUBJ="Tatildeyim $RUN_ID"
-res="$(t curl -sk --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' -c /tmp/mj -b /tmp/mj \
-	--data-urlencode "csrf=$ME_CSRF" --data-urlencode enabled=on --data-urlencode "subject=$VAC_SUBJ" \
-	--data-urlencode "body=Merhaba \"dostum\",
+VAC_BODY="Merhaba \"dostum\",
 .
-2 Ocak'ta dönüyorum." https://panel/me/vacation)"
-[ "$res" = "303 https://panel/me?saved=vacation" ] || fail "POST /me/vacation" "$res $("${DC[@]}" logs --no-color --tail 20 panel)"
+2 Ocak'ta dönüyorum."
+me_vacation /tmp/mj "$ME_CSRF" enabled=on "subject=$VAC_SUBJ" "body=$VAC_BODY"
 link="$("${DC[@]}" exec -T dovecot readlink /var/vmail/ornek.test/ali/.dovecot.sieve 2>&1)" || fail "no active sieve script for ali" "$link"
 [ "$link" = sieve/mailbaa.sieve ] || fail "active script is $link, want sieve/mailbaa.sieve"
-res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 enabled=1 host=smtpsink port=587 \
-	username=relayuser "password=$RELAY_PW" spf_include=relay.test)"
-[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "relay on for the vacation reply" "$res"
+relay_set on
 VAC_FROM="dis-$RUN_ID@disari.test"
 sw --server postfix:25 --from "$VAC_FROM" --to ali@ornek.test --header "Subject: e2e-vacation-$RUN_ID" --body "tatil testi"
 [ "$SW_RC" -eq 0 ] || fail "inbound mail to ali not accepted" "$SW_OUT"
-deadline=$((SECONDS + 60))
-until t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -e --arg to "$VAC_FROM" \
-	'any(.[]; .from == "" and (.rcpt | index($to)))' >/dev/null; do
-	[ "$SECONDS" -ge "$deadline" ] && fail "no vacation reply to $VAC_FROM at the sink" "$(t curl -s http://smtpsink:8025/messages; "${DC[@]}" logs --no-color --tail 30 postfix dovecot)"
-	sleep 1
-done
+sink_wait 60 "no vacation reply to $VAC_FROM" --arg to "$VAC_FROM" "$VAC_JQ"
 reply="$(t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -r --arg to "$VAC_FROM" \
 	'[.[] | select(.from == "" and (.rcpt | index($to)))][0].data' | tr -d '\r')"
 hdrs="$(headers_unfolded <<<"$reply")"
@@ -974,19 +1087,16 @@ grep -qE '^Received: from .*\[172\.31\.249\.10\]' <<<"$hdrs" || fail "vacation r
 grep -q 'postfix/sieve/smtpd.*client=.*\[172\.31\.249\.10\]' <<<"$("${DC[@]}" logs --no-color postfix 2>&1)" ||
 	fail "postfix log has no :10025 (postfix/sieve) client line from dovecot"
 # Vacation off: the script stays (text kept) but nothing is active.
-res="$(t curl -sk --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' -c /tmp/mj -b /tmp/mj \
-	--data-urlencode "csrf=$ME_CSRF" --data-urlencode "subject=$VAC_SUBJ" --data-urlencode "body=x" https://panel/me/vacation)"
-[ "$res" = "303 https://panel/me?saved=vacation" ] || fail "POST /me/vacation (off)" "$res"
+me_vacation /tmp/mj "$ME_CSRF" "subject=$VAC_SUBJ" "body=x"
 "${DC[@]}" exec -T dovecot test ! -e /var/vmail/ornek.test/ali/.dovecot.sieve || fail "a sieve script is still active after turning vacation off"
-res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 host=smtpsink port=587 username=relayuser password= spf_include=relay.test)"
-[ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "relay off after the vacation test" "$res"
+relay_set off
 pass "admin creds refused on /me, mailbox creds on /login; mailbox token: admin routes 303 /login, API 401; master user: sieve+panel IP+existing mailbox only, files 640 root:dovecot / 600 panel; :10025 refuses the tester; vacation reply to $VAC_FROM via :10025 signed d=ornek.test; off deactivates"
 
 # ---------------------------------------------------------------------------
 step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"
 # Runs last: it blocks the tester's address. The tester is on the internal
 # network but is neither the gateway nor a fixed service address.
-TIP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q tester)")"
+TIP="$(svc_ip tester)"
 [ -n "$TIP" ] || fail "no tester IP"
 # Policy secrets: root-only include in dovecot, unreadable by the daemon.
 perm="$("${DC[@]}" exec -T dovecot stat -c '%a %U:%G' /etc/dovecot/policy.conf 2>&1)" || fail "stat policy.conf" "$perm"
@@ -1010,11 +1120,6 @@ if grep -qF "$PTOK" <<<"$logs"; then fail "the policy token appears in the conta
 # The policy endpoint answers only Dovecot's address.
 code="$(t curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -d '{"remote":"192.0.2.1"}' 'http://panel:8081/auth-policy?command=allow')"
 [ "$code" = 403 ] || fail "auth-policy from the tester: HTTP $code, want 403"
-imap_rc() { # user pass -> curl exit code (0 ok, 67 login denied)
-	local rc=0
-	t curl -sk --max-time 30 -o /dev/null -u "$1:$2" "imaps://dovecot/" || rc=$?
-	echo "$rc"
-}
 rc="$(imap_rc veli@ornek.test "$VELI_PW")"
 [ "$rc" = 0 ] || fail "control: correct IMAP login before the attack: curl exit $rc"
 # A client retrying one stale password is not an attack: 20 times the same
@@ -1034,20 +1139,13 @@ rc="$(imap_rc veli@ornek.test "$VELI_PW")"
 logs="$("${DC[@]}" logs --no-color panel 2>&1)"
 grep -qF "guard: blocked bucket=mail ip=$TIP " <<<"$logs" || fail "panel log has no mail block for $TIP" "$(tail -n 20 <<<"$logs")"
 # Ruling R27: the mail block also closes panel login from that address.
-login_csrf="$(t curl -sk --max-time 20 -c /tmp/cj2 -b /tmp/cj2 https://panel/login | csrf_from)"
-[ -n "$login_csrf" ] || fail "no csrf on GET /login (second jar)"
-code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj2 -b /tmp/cj2 \
-	--data-urlencode "csrf=$login_csrf" --data-urlencode username=admin --data-urlencode "password=$ADMIN_PW" https://panel/login)"
+code="$(login_status /tmp/cj2 admin "$ADMIN_PW")"
 [ "$code" = 429 ] || fail "panel login from the blocked address: HTTP $code, want 429"
 # The existing super admin session lifts it on /security.
 panel_page /security
 [ "$PAGE_STATUS" = 200 ] || fail "GET /security: HTTP $PAGE_STATUS" "$PAGE"
 grep -qF "<code>$TIP</code>" <<<"$PAGE" || fail "/security does not list $TIP" "$PAGE"
-res="$(panel_post /security/unblock "csrf=$SESSION_CSRF" bucket=mail "ip=$TIP")"
-case "$res" in
-"303 "*/security) ;;
-*) fail "POST /security/unblock" "$res" ;;
-esac
+expect_303 "POST /security/unblock" "$(panel_post /security/unblock "csrf=$SESSION_CSRF" bucket=mail "ip=$TIP")" '*/security'
 panel_page /security
 if grep -qF "<code>$TIP</code>" <<<"$PAGE"; then fail "$TIP still listed after unblock" "$PAGE"; fi
 rc="$(imap_rc veli@ornek.test "$VELI_PW")"
@@ -1062,8 +1160,7 @@ out="$("${DC[@]}" exec -T panel mailbaa guard unblock "$TIP" 2>&1)" || fail "mai
 grep -qF "unblocked $TIP" <<<"$out" || fail "guard unblock output" "$out"
 rc="$(imap_rc veli@ornek.test "$VELI_PW")"
 [ "$rc" = 0 ] || fail "IMAP login after CLI unblock: curl exit $rc"
-code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj2 -b /tmp/cj2 \
-	--data-urlencode "csrf=$login_csrf" --data-urlencode username=admin --data-urlencode "password=$ADMIN_PW" https://panel/login)"
+code="$(login_status /tmp/cj2 admin "$ADMIN_PW")"
 [ "$code" = 303 ] || fail "panel login after unblock: HTTP $code, want 303"
 pass "tester $TIP: same wrong password 20x -> not blocked; 11 distinct wrong -> correct password refused, panel login 429; /security unblock -> IMAP and panel login work; blocked again -> 'mailbaa guard unblock' works; policy.conf 600 root, token not in logs or daemon doveconf; :8081 refuses the tester"
 
@@ -1152,33 +1249,99 @@ wait_port postfix 587 60
 after="$(imap_uids veli@ornek.test "$VELI_PW" "$SUBJ2")"
 [ "$after" = "$before" ] || fail "after restore: step 2 message UIDs '$after', want '$before'"
 # Panel DB, secret key (key check) and agent files came back together.
-login_csrf="$(panel_get /login | csrf_from)"
-res="$(panel_post /login "csrf=$login_csrf" "username=admin" "password=$ADMIN_PW")"
-[ "${res%% *}" = 303 ] || fail "admin login after restore" "$res"
+# The tester is a new container: a new admin session (SESSION_CSRF).
+admin_login
 grep -q 'key check\|key_check' <<<"$("${DC[@]}" logs --no-color panel)" && fail "panel logged a key check problem"
-for role in postfix dovecot; do
-	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" 2>&1)" || fail "agent-ping $role after restore" "$out"
-	[ "$out" = 200 ] || fail "$role agent after restore: $out"
-done
+agent_ping_ok postfix
+agent_ping_ok dovecot
 # Dovecot read the restored master password at start: /me reaches ManageSieve.
 res="$(me_login /tmp/mjr ali@ornek.test "$ALI_PW")"
 [ "$res" = "303 https://panel/me" ] || fail "/me login after restore" "$res"
-mepage="$(t curl -sk --max-time 30 -c /tmp/mjr -b /tmp/mjr https://panel/me)" || fail "GET /me after restore"
+mepage="$(jar_get /tmp/mjr /me)" || fail "GET /me after restore"
 if grep -q 'Otomatik yanıt hizmetine şu anda ulaşılamıyor' <<<"$mepage"; then fail "/me: ManageSieve unavailable after restore" "$("${DC[@]}" logs --no-color --tail 20 panel dovecot)"; fi
 # New mail still flows.
 SUBJ20="e2e-step20-$RUN_ID"
-sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
-	--from ali@ornek.test --to veli@ornek.test --header "Subject: $SUBJ20" --body "after restore"
+submit_ali "$SUBJ20"
 [ "$SW_RC" -eq 0 ] || fail "submission after restore" "$SW_OUT"
 wait_mail veli@ornek.test "$VELI_PW" "$SUBJ20" 60
 rm -f "$CHURN_LOG" "$CHURN_LOG.stop"
 pass "scheduled archive 600 in panel-only mb-backup; backup with $churn_during deliveries running; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
 
-# 21. Proxy mode (Plan 3, Task 9): own compose project, panel behind nginx.
+# ---------------------------------------------------------------------------
+# Own compose project; the main stack stays up (step 22 uses it).
 step "21. proxy mode (test/e2e/e2e-proxy.sh)"
 if ! bash test/e2e/e2e-proxy.sh; then
 	fail "proxy mode scenario failed (output above)"
 fi
 pass "panel behind nginx: login, guard keyed on the forwarded client, autoconfig over HTTP"
 
-echo "ALL PASSED"
+# ---------------------------------------------------------------------------
+step "22. everything on: idle RAM of the 6 stack containers < 700 MB"
+# The stack restored in step 20, admin session from there. Every Plan 3
+# feature is turned on and shown to work, then the stack idles.
+# Spam map first: rspamd polls it, so it is usually live by the time the
+# Junk check below runs.
+set_domain "$DIGER_ID" spam_action=junk
+set_domain "$ORNEK_ID" send_limit_per_hour=100
+relay_set on
+# Scheduled backup (restored as on; saved again so this step does not
+# depend on it).
+res="$(panel_post /settings/backup "csrf=$SESSION_CSRF" enabled=0 enabled=1 time=03:00 keep=3)"
+[ "$res" = "303 https://panel/settings/backup?saved=1" ] || fail "POST /settings/backup" "$res"
+grep -q 'name="enabled" value="1" checked' <<<"$(panel_get /settings/backup)" || fail "scheduled backup not shown as on"
+# 2FA for the admin: the setup page's secret, confirmed with the current
+# code; recovery codes are shown once.
+page="$(panel_get /account/2fa)"
+secret="$(sed -n 's#.*<code id="totp-secret">\([A-Z2-7]*\)</code>.*#\1#p' <<<"$page" | head -n1)"
+[ -n "$secret" ] || fail "no TOTP secret on /account/2fa" "$page"
+code="$(totp_code "$secret" 0)"
+panel_page /account/2fa/enable "csrf=$SESSION_CSRF" "code=${code#* }"
+[ "$PAGE_STATUS" = 200 ] && grep -q 'class="recovery-codes"' <<<"$PAGE" || fail "enable 2FA: HTTP $PAGE_STATUS" "$PAGE"
+TOTP_SECRET="$secret"
+# The password alone now opens only the second step, no session.
+st="$(login_status /tmp/cj4 admin "$ADMIN_PW")"
+[ "$st" = 303 ] || fail "password step with 2FA on: HTTP $st"
+grep -q 'name="code"' <<<"$(jar_get /tmp/cj4 /login/2fa)" || fail "no code form on /login/2fa"
+out="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b /tmp/cj4 https://panel/domains/new)"
+[ "$out" = "303 https://panel/login" ] || fail "password-only login opened /domains/new: $out"
+admin_login # password + TOTP code
+# The API key from step 18 survived the restore and still works.
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_KEY" https://panel/api/v1/domains)"
+[ "$code" = 200 ] || fail "API key after restore: HTTP $code"
+# Vacation on for ali; an inbound message gets a reply through the relay.
+res="$(me_login /tmp/mj22 ali@ornek.test "$ALI_PW")"
+[ "$res" = "303 https://panel/me" ] || fail "/me login as ali" "$res"
+ME_CSRF="$(jar_get /tmp/mj22 /me | csrf_from)"
+[ -n "$ME_CSRF" ] || fail "no csrf on /me"
+me_vacation /tmp/mj22 "$ME_CSRF" enabled=on "subject=Tatil 22 $RUN_ID" "body=Tatildeyim."
+"${DC[@]}" exec -T dovecot test -L /var/vmail/ornek.test/ali/.dovecot.sieve || fail "no active sieve script for ali"
+VAC_FROM="dis22-$RUN_ID@disari.test"
+sw --server postfix:25 --from "$VAC_FROM" --to ali@ornek.test --header "Subject: e2e-22-vacation-$RUN_ID" --body "22"
+[ "$SW_RC" -eq 0 ] || fail "inbound mail to ali not accepted" "$SW_OUT"
+sink_wait 60 "no vacation reply to $VAC_FROM" --arg to "$VAC_FROM" "$VAC_JQ"
+# Submission under the send limit leaves through the relay.
+SUBJR="e2e-22-relay-$RUN_ID"
+submit_ali "$SUBJR" dis@uzak.test
+[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" || fail "submission with limit 100 and relay on" "$SW_OUT"
+sink_wait 60 "did not receive '$SUBJR' with AUTH" --arg s "$SUBJR" "$RELAYED_JQ"
+# Spam to the Junk domain is delivered into Junk (map live in rspamd).
+SUBJJ="e2e-22-junk-$RUN_ID"
+t0=$SECONDS
+while :; do
+	spam_to ayse@diger.test "$SUBJJ"
+	[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 ' <<<"$SW_OUT" && break
+	grep -qE '^554 ' <<<"$(reply_after '[.]$')" || fail "spam to the Junk domain: unexpected reply" "$SW_OUT"
+	[ $((SECONDS - t0)) -ge 120 ] && fail "spam to diger.test still rejected 120s after the change" "$SW_OUT"
+	sleep 3
+done
+wait_mail_in ayse@diger.test "$AYSE_PW" Junk "$SUBJJ" 30
+# Agents and the guard answer.
+agent_ping_ok postfix
+agent_ping_ok dovecot
+"${DC[@]}" exec -T panel mailbaa guard list >/dev/null 2>&1 || fail "mailbaa guard list"
+mem_assert_idle "all features"
+echo "core (step 10): ${CORE_TOTAL} MB"
+printf '%s\n' "$CORE_STATS"
+pass "total ${MEM_TOTAL} MB (core ${CORE_TOTAL} MB): relay, limit 100, Junk map, 2FA login, API key, vacation reply, scheduled backup, agents, guard"
+
+echo "ALL PASSED in $((SECONDS / 60))m$((SECONDS % 60))s"
