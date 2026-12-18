@@ -1089,8 +1089,41 @@ grep -q 'postfix/sieve/smtpd.*client=.*\[172\.31\.249\.10\]' <<<"$("${DC[@]}" lo
 # Vacation off: the script stays (text kept) but nothing is active.
 me_vacation /tmp/mj "$ME_CSRF" "subject=$VAC_SUBJ" "body=x"
 "${DC[@]}" exec -T dovecot test ! -e /var/vmail/ornek.test/ali/.dovecot.sieve || fail "a sieve script is still active after turning vacation off"
+# Sieve cannot send on its own (defence in depth for the signing :10025):
+# scripts requiring enotify, reject or ereject do not compile with the
+# server's settings (as ManageSieve PUTSCRIPT compiles them); redirect
+# compiles but is refused when it runs and the message is kept.
+for ext in enotify reject ereject; do
+	case "$ext" in
+	enotify) body='notify "mailto:dis@uzak.test";' ;;
+	*) body="$ext \"no\";" ;;
+	esac
+	if out="$(printf 'require ["%s"];\n%s\n' "$ext" "$body" | "${DC[@]}" exec -T dovecot sh -c 'cat >/tmp/x.sieve && sievec /tmp/x.sieve /tmp/x.svbin' 2>&1)"; then
+		fail "a script requiring $ext compiled" "$out"
+	fi
+	grep -qF "unknown Sieve capability '$ext'" <<<"$out" || fail "$ext: unexpected sievec output" "$out"
+done
+REDIR_TO="redir-$RUN_ID@disari.test"
+REDIR_SUBJ="e2e-redirect-$RUN_ID"
+printf 'redirect "%s";\n' "$REDIR_TO" | "${DC[@]}" exec -T -u vmail dovecot sh -c \
+	'mkdir -p /var/vmail/ornek.test/veli/sieve && cat >/var/vmail/ornek.test/veli/sieve/redir.sieve && ln -sfn sieve/redir.sieve /var/vmail/ornek.test/veli/.dovecot.sieve' ||
+	fail "install veli's redirect script"
+sw --server postfix:25 --from "dis-$RUN_ID@disari.test" --to veli@ornek.test --header "Subject: $REDIR_SUBJ" --body "redirect testi"
+[ "$SW_RC" -eq 0 ] || fail "inbound mail to veli not accepted" "$SW_OUT"
+wait_mail veli@ornek.test "$VELI_PW" "$REDIR_SUBJ" 60
+# Runtime errors of a personal script go to its log next to it (the main
+# log only says the script failed and the message was kept).
+redir_log="$("${DC[@]}" exec -T dovecot sh -c 'cat /var/vmail/ornek.test/veli/.dovecot.sieve.log 2>/dev/null' 2>&1; "${DC[@]}" logs --no-color dovecot 2>&1)"
+grep -q 'local policy prohibits the use of a redirect action' <<<"$redir_log" ||
+	fail "the refused redirect was not logged" "$(tail -n 20 <<<"$redir_log")"
+sleep 3
+if t curl -s --max-time 5 http://smtpsink:8025/messages | t jq -e --arg to "$REDIR_TO" 'any(.[]; .rcpt | index($to))' >/dev/null; then
+	fail "veli's Sieve redirect reached $REDIR_TO"
+fi
+"${DC[@]}" exec -T -u vmail dovecot sh -c 'rm -f /var/vmail/ornek.test/veli/.dovecot.sieve /var/vmail/ornek.test/veli/.dovecot.sieve.log /var/vmail/ornek.test/veli/sieve/redir.sieve' ||
+	fail "remove veli's redirect script"
 relay_set off
-pass "admin creds refused on /me, mailbox creds on /login; mailbox token: admin routes 303 /login, API 401; master user: sieve+panel IP+existing mailbox only, files 640 root:dovecot / 600 panel; :10025 refuses the tester; vacation reply to $VAC_FROM via :10025 signed d=ornek.test; off deactivates"
+pass "admin creds refused on /me, mailbox creds on /login; mailbox token: admin routes 303 /login, API 401; master user: sieve+panel IP+existing mailbox only, files 640 root:dovecot / 600 panel; :10025 refuses the tester; vacation reply to $VAC_FROM via :10025 signed d=ornek.test; off deactivates; Sieve enotify/reject/ereject do not compile, redirect refused at run time (kept in INBOX, nothing relayed)"
 
 # ---------------------------------------------------------------------------
 step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"
