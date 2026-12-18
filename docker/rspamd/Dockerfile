@@ -3,3 +3,4 @@
 # compose adds group 5001 so it can read the panel's DKIM keys.
 FROM rspamd/rspamd:4.3
 COPY local.d/ /etc/rspamd/local.d/
+COPY override.d/ /etc/rspamd/override.d/

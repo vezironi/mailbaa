@@ -1,0 +1,5 @@
+# Postfix sqlite access table for port 25 (check_sender_access): an
+# unauthenticated client may not use a sender address that belongs to a
+# mailbaa login; those users must send via submission (587/465).
+dbpath = /data/db/mailbaa.db
+query = SELECT 'REJECT 5.7.1 Sender address belongs to a local user; use authenticated submission' FROM v_sender_login WHERE address = lower('%s') LIMIT 1

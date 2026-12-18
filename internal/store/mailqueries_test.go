@@ -273,3 +273,24 @@ func TestDovecotQueries(t *testing.T) {
 		t.Fatalf("userdb eski: %v", r)
 	}
 }
+
+func TestPostfixSenderLoginReject(t *testing.T) {
+	s := mailFixture(t)
+	const reject = "REJECT 5.7.1 Sender address belongs to a local user; use authenticated submission"
+	for key, want := range map[string]string{
+		"ali@ornek.com":    reject,
+		"ALI@Ornek.com":    reject,
+		"info@ornek.com":   reject, // owned alias
+		"ali@ornek.net":    reject, // domain-alias form
+		"eski@ornek.com":   "",     // inactive mailbox
+		"random@ornek.com": "",
+		"ornek.com":        "", // Postfix also looks up the bare domain
+		"ali@":             "", // and the localpart@ form
+		"x@gmail.com":      "",
+	} {
+		got, n := postfixLookup(t, s, "sender_login_reject", key)
+		if got != want || (want != "" && n != 1) {
+			t.Errorf("%q: got %q (%d rows), want %q", key, got, n, want)
+		}
+	}
+}

@@ -45,7 +45,11 @@ smtpd_helo_required = yes
 disable_vrfy_command = yes
 smtpd_relay_restrictions = permit_sasl_authenticated, reject_unauth_destination
 smtpd_recipient_restrictions = reject_non_fqdn_recipient, reject_unknown_recipient_domain, reject_unauth_destination
-smtpd_sender_restrictions = reject_non_fqdn_sender
+# Port 25: an unauthenticated client may not use a sender address that
+# belongs to a login (those must come in via submission). This is what
+# reject_unauthenticated_sender_login_mismatch would do, but Postfix ignores
+# that restriction where SASL is disabled, as it is on port 25.
+smtpd_sender_restrictions = reject_non_fqdn_sender, check_sender_access sqlite:/etc/postfix/sql/sender_login_reject.cf
 
 # TLS (server). The panel writes the certificate; entrypoint reloads on change.
 smtpd_tls_cert_file = /data/certs/fullchain.pem

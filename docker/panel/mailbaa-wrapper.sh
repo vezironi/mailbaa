@@ -6,7 +6,7 @@
 # too, so CLI use never leaves root-owned files behind.
 umask 007
 if [ "$(id -u)" = 0 ]; then
-	exec setpriv --reuid=5002 --regid=5001 --clear-groups --inh-caps=-all \
+	exec setpriv --reuid=5002 --regid=5001 --clear-groups --inh-caps=-all --no-new-privs \
 		/usr/local/lib/mailbaa/mailbaa "$@"
 fi
 exec /usr/local/lib/mailbaa/mailbaa "$@"

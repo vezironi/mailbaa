@@ -42,6 +42,13 @@ services:
     image: mailbaa/postfix:dev
     environment:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
+    # Connections that Docker's userland proxy carries (IPv6 clients reaching
+    # the host's AAAA on a published port, hairpin NAT, rootless Docker) reach
+    # Postfix from the network gateway (172.x.0.1), not the real client IP.
+    # Nothing here trusts that address: mynetworks and Rspamd local_addrs are
+    # loopback only and relaying needs SASL. Only SPF/DNSBL/rate-limit checks
+    # see the gateway IP; for real client IPs over IPv6 enable IPv6 on the
+    # compose network or set "userland-proxy": false in the daemon config.
     ports:
       - "25:25"
       - "465:465"
