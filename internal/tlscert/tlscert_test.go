@@ -77,7 +77,7 @@ func TestEnsureSelfSignedKeepsExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(full)
-	created, err := EnsureSelfSigned(dir, "other.example.com", testNow)
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +170,90 @@ func TestEnsureSelfSignedKeepsCAIssued(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
 	if string(after) != string(certPEM) {
 		t.Error("CA-issued cert was replaced")
+	}
+}
+
+func TestEnsureSelfSignedRegeneratesSelfSignedOtherHost(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := EnsureSelfSigned(dir, "mail.example.com", testNow); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "other.example.com", testNow)
+	if err != nil || !created {
+		t.Fatalf("got (%v, %v), want (true, nil)", created, err)
+	}
+	certPEM, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if err := parseLeaf(t, certPEM).VerifyHostname("other.example.com"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnsureSelfSignedReplacesCAIssuedOtherHost(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := caSignedPairFor(t, "old.example.com", testNow.Add(60*24*time.Hour))
+	if err := WritePair(dir, certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
+	if err != nil || !created {
+		t.Fatalf("got (%v, %v), want (true, nil): wrong-hostname cert must be replaced", created, err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	leaf := parseLeaf(t, after)
+	if !isSelfSigned(leaf) || leaf.VerifyHostname("mail.example.com") != nil {
+		t.Fatalf("not a self-signed cert for mail.example.com: %v", leaf.DNSNames)
+	}
+}
+
+func TestEnsureSelfSignedReplacesExpiredCAIssued(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := caSignedPair(t, testNow.Add(-24*time.Hour))
+	if err := WritePair(dir, certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
+	if err != nil || !created {
+		t.Fatalf("got (%v, %v), want (true, nil): expired cert must be replaced", created, err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if leaf := parseLeaf(t, after); !isSelfSigned(leaf) || !testNow.Before(leaf.NotAfter) {
+		t.Fatal("expired CA cert not replaced by a valid self-signed one")
+	}
+}
+
+func TestEnsureSelfSignedKeepsValidCAIssued(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := caSignedPair(t, testNow.Add(60*24*time.Hour))
+	if err := WritePair(dir, certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	created, err := EnsureSelfSigned(dir, "mail.example.com", testNow)
+	if err != nil || created {
+		t.Fatalf("got (%v, %v), want (false, nil)", created, err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(certPEM) {
+		t.Error("valid CA-issued cert was replaced")
+	}
+}
+
+func TestRenewalDue(t *testing.T) {
+	right := caSignedPEM(t, testNow.Add(60*24*time.Hour))
+	other, _ := caSignedPairFor(t, "old.example.com", testNow.Add(60*24*time.Hour))
+	expiring := caSignedPEM(t, testNow.Add(20*24*time.Hour))
+	for _, tc := range []struct {
+		name string
+		pem  []byte
+		want bool
+	}{
+		{"valid, right hostname", right, false},
+		{"valid, other hostname", other, true},
+		{"expiring", expiring, true},
+		{"garbage", []byte("x"), true},
+	} {
+		if got := renewalDue(tc.pem, "mail.example.com", testNow); got != tc.want {
+			t.Errorf("%s: renewalDue = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -329,6 +413,12 @@ func caSignedPEM(t *testing.T, notAfter time.Time) []byte {
 // caSignedPair is caSignedPEM plus the leaf's private key.
 func caSignedPair(t *testing.T, notAfter time.Time) (certPEM, keyPEM []byte) {
 	t.Helper()
+	return caSignedPairFor(t, "mail.example.com", notAfter)
+}
+
+// caSignedPairFor is caSignedPair with the leaf issued for host.
+func caSignedPairFor(t *testing.T, host string, notAfter time.Time) (certPEM, keyPEM []byte) {
+	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -353,8 +443,8 @@ func caSignedPair(t *testing.T, notAfter time.Time) (certPEM, keyPEM []byte) {
 	}
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "mail.example.com"},
-		DNSNames:     []string{"mail.example.com"},
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     []string{host},
 		NotBefore:    notAfter.Add(-90 * 24 * time.Hour),
 		NotAfter:     notAfter,
 	}

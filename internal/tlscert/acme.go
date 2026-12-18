@@ -102,7 +102,7 @@ func (p httpProvider) CleanUp(_, token, _ string) error {
 // Run checks the certificate at start and every 12 hours (1 hour after a
 // failed attempt). Each check first repairs the self-signed fallback if
 // needed (EnsureSelfSigned), then obtains a new certificate when
-// NeedsRenewal says so. Failures are logged and leave the existing files
+// renewalDue says so. Failures are logged and leave the existing files
 // untouched. Run returns when ctx is cancelled.
 func (m *Manager) Run(ctx context.Context) {
 	for {
@@ -128,11 +128,8 @@ func (m *Manager) checkOnce(ctx context.Context) bool {
 		m.logf("tls: wrote self-signed fallback certificate for %s", m.Hostname)
 	}
 	certPEM, err := os.ReadFile(filepath.Join(m.Dir, FullchainFile))
-	if err == nil {
-		need, nerr := NeedsRenewal(certPEM, time.Now())
-		if nerr == nil && !need {
-			return true
-		}
+	if err == nil && !renewalDue(certPEM, m.Hostname, time.Now()) {
+		return true
 	}
 	if err := m.ObtainHTTP01(ctx); err != nil {
 		m.logf("acme: obtaining certificate for %s failed (retry in %v): %v", m.Hostname, retryInterval, err)
@@ -230,3 +227,15 @@ type acmeUser struct {
 func (u *acmeUser) GetEmail() string                        { return u.email }
 func (u *acmeUser) GetRegistration() *registration.Resource { return u.reg }
 func (u *acmeUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
+
+// renewalDue decides whether checkOnce must obtain a new certificate: when
+// NeedsRenewal says so (unparseable, self-signed, expiring) or when the leaf
+// is not valid for hostname (e.g. the hostname was changed).
+func renewalDue(certPEM []byte, hostname string, now time.Time) bool {
+	need, err := NeedsRenewal(certPEM, now)
+	if err != nil || need {
+		return true
+	}
+	leaf, err := leafCert(certPEM)
+	return err != nil || leaf.VerifyHostname(hostname) != nil
+}

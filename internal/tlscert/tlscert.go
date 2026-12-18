@@ -34,12 +34,13 @@ const (
 // EnsureSelfSigned makes sure dir holds a usable certificate pair. It writes
 // an ECDSA P-256 self-signed certificate for hostname (valid 90 days) when
 // the pair is missing, unreadable or mismatched (e.g. a crash between the
-// two renames), or when the existing certificate is self-signed and within
-// 30 days of expiry (or past it). A valid CA-issued pair is never touched:
-// renewing it is the ACME manager's job. created reports whether files were
+// two renames), when the certificate is not valid for hostname, when it has
+// expired, or when it is self-signed and within 30 days of expiry. A valid
+// CA-issued pair for hostname is never touched: renewing it is the ACME
+// manager's job. created reports whether files were
 // written.
 func EnsureSelfSigned(dir, hostname string, now time.Time) (created bool, err error) {
-	if pairUsable(dir, now) {
+	if pairUsable(dir, hostname, now) {
 		return false, nil
 	}
 	certPEM, keyPEM, err := selfSigned(hostname, now)
@@ -54,13 +55,16 @@ func EnsureSelfSigned(dir, hostname string, now time.Time) (created bool, err er
 
 // pairUsable reports whether dir holds a matching pair that EnsureSelfSigned
 // should leave alone.
-func pairUsable(dir string, now time.Time) bool {
+func pairUsable(dir, hostname string, now time.Time) bool {
 	c, err := tls.LoadX509KeyPair(filepath.Join(dir, FullchainFile), filepath.Join(dir, PrivkeyFile))
 	if err != nil || len(c.Certificate) == 0 {
 		return false
 	}
 	leaf, err := x509.ParseCertificate(c.Certificate[0])
 	if err != nil {
+		return false
+	}
+	if leaf.VerifyHostname(hostname) != nil || now.After(leaf.NotAfter) {
 		return false
 	}
 	if isSelfSigned(leaf) && leaf.NotAfter.Sub(now) < renewBefore {
@@ -154,18 +158,7 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 // self-signed or expires within 30 days of now. Unparseable input returns
 // (true, err): a broken certificate should be replaced.
 func NeedsRenewal(certPEM []byte, now time.Time) (bool, error) {
-	var block *pem.Block
-	rest := certPEM
-	for {
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return true, errors.New("tlscert: no CERTIFICATE block found")
-		}
-		if block.Type == "CERTIFICATE" {
-			break
-		}
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err := leafCert(certPEM)
 	if err != nil {
 		return true, err
 	}
@@ -173,6 +166,22 @@ func NeedsRenewal(certPEM []byte, now time.Time) (bool, error) {
 		return true, nil
 	}
 	return cert.NotAfter.Sub(now) < renewBefore, nil
+}
+
+// leafCert parses the first CERTIFICATE block of certPEM.
+func leafCert(certPEM []byte) (*x509.Certificate, error) {
+	var block *pem.Block
+	rest := certPEM
+	for {
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return nil, errors.New("tlscert: no CERTIFICATE block found")
+		}
+		if block.Type == "CERTIFICATE" {
+			break
+		}
+	}
+	return x509.ParseCertificate(block.Bytes)
 }
 
 func isSelfSigned(c *x509.Certificate) bool {
