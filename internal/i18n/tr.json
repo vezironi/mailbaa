@@ -42,7 +42,7 @@
   "domain.no_domain_aliases": "Bu domainin takma adı yok.",
   "domain.settings": "Domain ayarları",
   "domain.delete_title": "Domaini sil",
-  "domain.delete_hint": "Yalnızca içinde posta kutusu kalmamış domainler silinebilir. Takma adlar ve DKIM anahtarı da silinir.",
+  "domain.delete_hint": "Yalnızca içinde posta kutusu kalmamış domainler silinebilir. Takma adlar ve DKIM anahtarı da silinir. Silinmiş kutuların mailleri diskte kalır: domain ve aynı adresler yeniden açılırsa yeni sahipleri eski mailleri görür.",
   "domain.delete": "Domaini sil",
 
   "mailbox.address": "Adres",
@@ -63,7 +63,7 @@
   "mailbox.forward_hint": "Adresleri virgül veya satır ile ayırın. Boş bırakırsanız yönlendirme kaldırılır.",
   "mailbox.keep_copy": "Bu kutuda da bir kopya tut",
   "mailbox.delete_title": "Kutuyu sil",
-  "mailbox.delete_hint": "Kutu kaydı silinir; diskteki mailler silinmez.",
+  "mailbox.delete_hint": "Kutu kaydı silinir ama diskteki mailler silinmez. Aynı adres sonradan yeniden açılırsa yeni sahibi eski mailleri görür. Disk temizliği gelene kadar silinen adresleri başkasına vermeyin.",
   "mailbox.delete": "Kutuyu sil",
 
   "alias.source": "Adres",
