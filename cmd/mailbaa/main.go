@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -34,7 +36,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
 }
 
-const usage = "usage: mailbaa <serve|migrate|admin create> [flags]"
+const usage = "usage: mailbaa <serve|migrate|admin create|guard list|guard unblock <ip|login|all>> [flags]"
 
 func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
@@ -52,6 +54,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return runAdminCreate(args[2:], stdin, stdout)
 	case "serve":
 		return runServe(args[1:], stdout)
+	case "guard":
+		return runGuard(args[1:], stdout)
 	case "agent-ping":
 		// Hidden: used by the e2e test (the panel image has no curl).
 		return runAgentPing(args[1:], stdout)
@@ -192,6 +196,8 @@ type serveConfig struct {
 	// (Dovecot auth policy); not a flag. It is only called when the agent
 	// token directory (and so the policy token) is configured.
 	SetInternal func(http.Handler)
+	// SetGuard, when set, receives the guard (runServe runs its flusher).
+	SetGuard func(*guard.Guard)
 }
 
 // ipPrefix is MAILBAA_IP_PREFIX (first three octets of the compose
@@ -284,7 +290,8 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	}
 	// The gateway and the service addresses are never blocked (Docker's
 	// userland proxy shows every proxied client as the gateway).
-	g, err := guard.New(guard.Options{Store: guard.NewSQLStore(st.PanelDB), Exempt: exempt,
+	gateway := exempt[0].Addr() // ServiceExempt lists the gateway first
+	g, err := guard.New(guard.Options{Store: guard.NewSQLStore(st.PanelDB), Exempt: exempt, Gateway: gateway,
 		Logf: func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }})
 	if err != nil {
 		fmt.Fprintf(out, "WARNING: %v; starting without stored blocks\n", err)
@@ -293,6 +300,9 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
 		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g})
+	if cfg.SetGuard != nil {
+		cfg.SetGuard(g)
+	}
 	if cfg.SetInternal != nil && policyTok != "" {
 		dovecot := netip.MustParseAddr(prefix + ".10") // validated by ServiceExempt
 		cfg.SetInternal(web.PolicyHandler(g, dovecot, policyTok, nil))
@@ -400,6 +410,8 @@ func runServe(args []string, stdout io.Writer) int {
 	cfg.OnDomainsChanged = func() { extra.Nudge() }
 	var internalH http.Handler
 	cfg.SetInternal = func(h http.Handler) { internalH = h }
+	var g *guard.Guard
+	cfg.SetGuard = func(x *guard.Guard) { g = x }
 	h, st, closeDB, err := prepare(cfg, stdout)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
@@ -474,6 +486,9 @@ func runServe(args []string, stdout io.Writer) int {
 	if mgr != nil {
 		go mgr.Run(ctx)
 	}
+	// Failure counts reach the panel DB once a minute (blocks at once).
+	guardDone := make(chan struct{})
+	go func() { g.Run(ctx); close(guardDone) }()
 	if extra != nil {
 		// Give the main certificate's first order a head start; orders are
 		// serialized by the Manager anyway.
@@ -509,7 +524,95 @@ func runServe(args []string, stdout io.Writer) int {
 			code = 1
 		}
 	}
+	<-guardDone // final flush of the failure counts
 	return code
+}
+
+// runGuard is the brute-force guard CLI: `mailbaa guard list` and
+// `mailbaa guard unblock <ip|login|all>`. It talks to the running panel's
+// internal listener on loopback with the auth policy token, so in Docker:
+// docker compose exec panel mailbaa guard unblock 203.0.113.7
+func runGuard(args []string, stdout io.Writer) int {
+	const guardUsage = "usage: mailbaa guard list | mailbaa guard unblock <ip|login|all> [-url http://127.0.0.1:8081] [-token-file /data/agent/policy_token]"
+	if len(args) == 0 || (args[0] != "list" && args[0] != "unblock") {
+		fmt.Fprintln(stdout, guardUsage)
+		return 2
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("guard "+sub, flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	base := fs.String("url", "http://127.0.0.1:8081", "panel internal listener")
+	tokenFile := fs.String("token-file", filepath.Join(filepath.Dir(defaultAgentTok), policyTokenFile), "auth policy token file")
+	rest := args[1:]
+	var target string
+	if sub == "unblock" {
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			fmt.Fprintln(stdout, guardUsage)
+			return 2
+		}
+		target, rest = rest[0], rest[1:]
+	}
+	if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
+		fmt.Fprintln(stdout, guardUsage)
+		return 2
+	}
+	tok, err := agent.ReadToken(*tokenFile)
+	if err != nil {
+		fmt.Fprintln(stdout, "error: token:", err)
+		return 1
+	}
+	var req *http.Request
+	if sub == "list" {
+		req, err = http.NewRequest("GET", strings.TrimRight(*base, "/")+"/internal/guard/list", nil)
+	} else {
+		req, err = http.NewRequest("POST", strings.TrimRight(*base, "/")+"/internal/guard/unblock",
+			strings.NewReader(url.Values{"target": {target}}.Encode()))
+		if req != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stdout, "error:", err)
+		return 1
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintln(stdout, "error: panel not reachable:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(stdout, "error: panel answered %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		return 1
+	}
+	if sub == "unblock" {
+		var out struct{ Removed int }
+		if err := json.Unmarshal(body, &out); err != nil {
+			fmt.Fprintln(stdout, "error: bad answer:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "unblocked %s (%d records removed)\n", target, out.Removed)
+		return 0
+	}
+	var rows []struct {
+		Bucket, IP      string
+		Until           time.Time
+		Failures, Level int
+	}
+	if err := json.Unmarshal(body, &rows); err != nil {
+		fmt.Fprintln(stdout, "error: bad answer:", err)
+		return 1
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(stdout, "no active blocks")
+		return 0
+	}
+	for _, r := range rows {
+		fmt.Fprintf(stdout, "%-8s %-40s until %s  failures=%d level=%d\n", r.Bucket, r.IP, r.Until.UTC().Format(time.RFC3339), r.Failures, r.Level)
+	}
+	return 0
 }
 
 // runAgentPing sends one GET to a mailbaa-agent (/queue for postfix,

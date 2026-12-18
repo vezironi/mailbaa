@@ -71,21 +71,27 @@ func (s *Server) withAPIKey(next http.Handler) http.Handler {
 			return
 		}
 		ip, at := clientIP(r), s.now()
-		tk, ok := s.guard.Reserve(guard.API, ip, at)
-		if !ok {
+		d := s.guard.Check(guard.API, ip, at)
+		if d.Blocked {
 			apiError(w, http.StatusTooManyRequests, "rate_limited")
 			return
 		}
-		if tk.Delay > 0 {
-			s.sleep(tk.Delay)
+		if d.Delay > 0 {
+			s.sleep(d.Delay)
 		}
 		adminID, err := s.store.LookupAPIKey(key, at)
 		if errors.Is(err, store.ErrNotFound) {
+			// Only a miss takes a slot; parallel misses past the budget
+			// get 429 instead of 401.
+			tk, ok := s.guard.Reserve(guard.API, ip, at)
+			if !ok {
+				apiError(w, http.StatusTooManyRequests, "rate_limited")
+				return
+			}
 			tk.Fail()
 			apiError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		tk.Release()
 		if err != nil {
 			s.apiInternal(w, r, err)
 			return

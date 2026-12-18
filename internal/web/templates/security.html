@@ -3,6 +3,8 @@
 <h1>{{t .Lang "security.title"}}</h1>
 {{with .Data.Error}}<p class="error" role="alert">{{t $.Lang . $.Data.ErrorArg}}</p>{{end}}
 <p class="muted">{{t .Lang "security.intro"}}</p>
+{{if .Data.GatewaySeen.IsZero}}{{else}}<p class="warn" role="status">{{t .Lang "security.gateway_warning" (.Data.GatewaySeen.Format "2006-01-02 15:04")}}</p>{{end}}
+<p class="muted">{{if .Data.LastPolicy.IsZero}}{{t .Lang "security.policy_never"}}{{else}}{{t .Lang "security.policy_last" (.Data.LastPolicy.Format "2006-01-02 15:04:05")}}{{end}}</p>
 <h2>{{t .Lang "security.blocked_title"}}</h2>
 {{if .Data.Blocks}}
 <table>

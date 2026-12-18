@@ -189,6 +189,43 @@ Hatalar `{"error":"<kod>"}` biçiminde döner:
 | `422` | Doğrulama hatası; örneğin `password_too_short`, `invalid_address` |
 | `429` | `rate_limited` (aynı IP'den 15 dakikada 10 geçersiz anahtar) |
 
+## Kaba kuvvet koruması
+
+Panel, Dovecot'un kimlik doğrulama politika sunucusudur (iç port 8081, dışarı
+açılmaz). IMAP, ManageSieve ve SMTP kimlik doğrulaması (Postfix, Dovecot
+üzerinden doğrular) bu denetimden geçer.
+
+- Bir adresten 10 dakikada 10 hatalı posta girişi o adresi 30 dakika engeller.
+  Engel tekrarlandıkça süre ikiye katlanır (en çok 24 saat). Aynı hesap için
+  aynı yanlış şifre (ör. eski şifreyi deneyip duran bir telefon) bir kez
+  sayılır. Dovecot'un iç hataları ya da süresi dolmuş/kapalı hesaplar
+  sayılmaz.
+- Posta girişinden engellenen adres panele de giriş yapamaz. Panel girişinde
+  15 dakikada 10 hatalı deneme 15 dakikalık engel getirir (tekrarda iki kat).
+- Docker ağ geçidi, iç hizmet adresleri ve **Güvenlik** sayfasındaki izin
+  listesi hiç engellenmez, yalnızca 2 saniye yavaşlatılır.
+- Panel kapalıysa posta girişleri durmaz (koruma o sırada çalışmaz).
+
+**Ağ geçidi uyarısı.** Docker'ın userland proxy'si üzerinden gelen
+bağlantılar (IPv6 istemcilerin yayınlanmış portlara gelmesi, hairpin NAT,
+rootless Docker) Dovecot'a ağ geçidinin adresinden (`172.31.250.1`) görünür.
+Bu adres engellenemez; bunun yerine ağ geçidi üzerinden 10 dakikada 10 farklı
+yanlış şifre alan **hesap**, ağ geçidi üzerinden engellenir. Bu durum
+**Güvenlik** sayfasında uyarı olarak görünür. Gerçek istemci adreslerini
+görmek için compose ağında IPv6'yı açın ya da Docker ayarında
+(`/etc/docker/daemon.json`) `"userland-proxy": false` kullanıp Docker'ı yeniden
+başlatın.
+
+**Engeli kaldırma.** Süper yönetici **Güvenlik** sayfasından engelleri görür
+ve kaldırır. Kendi adresiniz engellendiyse ve panele giremiyorsanız sunucuda:
+
+```sh
+docker compose exec panel mailbaa guard list
+docker compose exec panel mailbaa guard unblock 203.0.113.7   # adres (IPv6: /64)
+docker compose exec panel mailbaa guard unblock ali@example.com  # ağ geçidi hesap engeli
+docker compose exec panel mailbaa guard unblock all
+```
+
 ## Ortam değişkenleri
 
 `.env` dosyasına ya da komut satırına yazılır.

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,8 +64,9 @@ func TestPolicyProtocolAllowReport(t *testing.T) {
 	h := PolicyHandler(g, netip.MustParseAddr("172.31.250.10"), policyToken, clk.Now)
 	dv := "172.31.250.10:40000"
 	auth := "Bearer " + policyToken
+	// Body as Dovecot 2.4.1 sends it (captured); extra fields override.
 	attrs := func(remote string, extra string) string {
-		return `{"device_id":"","login":"a3f1","protocol":"imap","pwhash":"9c","remote":"` + remote + `","session_id":"s1","fail_type":"","tls":"secured"` + extra + `}`
+		return `{"device_id":"","login":"veli@ornek.test","protocol":"imap","remote":"` + remote + `","session_id":"s1","tls":false` + extra + `}`
 	}
 
 	// Only Dovecot's address, only with the token.
@@ -102,11 +104,28 @@ func TestPolicyProtocolAllowReport(t *testing.T) {
 			t.Fatalf("report success: %d %v", code, obj)
 		}
 	}
-	for i := 0; i < 10; i++ {
+	// Internal errors, expired or disabled accounts are not brute force;
+	// the same wrong password over and over counts once.
+	for _, ft := range []string{"internal", "expired", "disabled", "policy"} {
+		for i := 0; i < 12; i++ {
+			policyReq(t, h, dv, "report", auth, attrs("198.51.100.5", `,"fail_type":"`+ft+`","pwhash":"`+strconv.Itoa(i)+`","success":false`))
+		}
+	}
+	for i := 0; i < 20; i++ {
+		policyReq(t, h, dv, "report", auth, attrs("198.51.100.5", `,"fail_type":"credentials","pwhash":"05b2","success":false`))
+	}
+	if _, obj := policyReq(t, h, dv, "allow", auth, attrs("198.51.100.5", "")); obj["status"] != float64(0) {
+		t.Fatalf("internal/expired/repeated failures blocked: %v", obj)
+	}
+	for i := 1; i < 10; i++ { // 9 more distinct: 10 with "05b2"
 		if _, obj := policyReq(t, h, dv, "allow", auth, attrs("198.51.100.5", "")); obj["status"] != float64(0) {
 			t.Fatalf("allow before failure %d: %v", i+1, obj)
 		}
-		policyReq(t, h, dv, "report", auth, attrs("198.51.100.5", `,"success":false,"policy_reject":false`))
+		ft := "credentials"
+		if i%2 == 0 {
+			ft = "account"
+		}
+		policyReq(t, h, dv, "report", auth, attrs("198.51.100.5", `,"fail_type":"`+ft+`","pwhash":"h`+strconv.Itoa(i)+`","success":false,"policy_reject":false`))
 	}
 	code, obj = policyReq(t, h, dv, "allow", auth, attrs("198.51.100.5", ""))
 	if code != 200 || obj["status"] != float64(-1) || obj["msg"] == "" {
@@ -126,10 +145,13 @@ func TestPolicyProtocolAllowReport(t *testing.T) {
 
 	// The gateway is never refused, only delayed (seconds, Dovecot's unit).
 	for i := 0; i < 15; i++ {
-		policyReq(t, h, dv, "report", auth, attrs("172.31.250.1", `,"success":false`))
+		policyReq(t, h, dv, "report", auth, attrs("172.31.250.1", `,"login":"u`+strconv.Itoa(i)+`@x.test","pwhash":"1","fail_type":"credentials","success":false`))
 	}
 	if _, obj := policyReq(t, h, dv, "allow", auth, attrs("172.31.250.1", "")); obj["status"] != float64(2) {
 		t.Fatalf("gateway: %v, want status 2 (seconds)", obj)
+	}
+	if g.LastPolicyRequest().IsZero() {
+		t.Fatal("policy requests not noted")
 	}
 	// A block expires.
 	clk.Add(31 * time.Minute)
@@ -267,5 +289,102 @@ func TestSecurityAllowlist(t *testing.T) {
 	}
 	if g2.Check(guard.Mail, ip, e.clock.Now()).Blocked {
 		t.Fatal("stored allowlist not applied at start")
+	}
+}
+
+func TestPolicyGatewayAccountBlocked(t *testing.T) {
+	gw := netip.MustParseAddr("172.31.250.1")
+	g, err := guard.New(guard.Options{Exempt: []netip.Prefix{netip.PrefixFrom(gw, 32)}, Gateway: gw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := PolicyHandler(g, netip.MustParseAddr("172.31.250.10"), policyToken, nil)
+	auth := "Bearer " + policyToken
+	for i := 0; i < 10; i++ {
+		policyReq(t, h, "172.31.250.10:1", "report", auth, `{"remote":"172.31.250.1","login":"ali@ornek.test","pwhash":"`+strconv.Itoa(i)+`","fail_type":"credentials","success":false}`)
+	}
+	if _, obj := policyReq(t, h, "172.31.250.10:1", "allow", auth, `{"remote":"172.31.250.1","login":"ali@ornek.test"}`); obj["status"] != float64(-1) {
+		t.Fatalf("gateway account: %v, want -1", obj)
+	}
+	if _, obj := policyReq(t, h, "172.31.250.10:1", "allow", auth, `{"remote":"172.31.250.1","login":"veli@ornek.test"}`); obj["status"] == float64(-1) {
+		t.Fatalf("other account through the gateway refused: %v", obj)
+	}
+}
+
+func TestInternalGuardEndpoints(t *testing.T) {
+	g := newGuard(t)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 10; i++ {
+		g.Fail(guard.Mail, "198.51.100.33", now)
+	}
+	h := PolicyHandler(g, netip.MustParseAddr("172.31.250.10"), policyToken, func() time.Time { return now })
+	do := func(method, path, from, auth, form string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(form))
+		req.RemoteAddr = from
+		if form != "" {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	auth := "Bearer " + policyToken
+	// Loopback only (not even Dovecot), token required.
+	if c := do("GET", "/internal/guard/list", "172.31.250.10:1", auth, "").Code; c != 403 {
+		t.Fatalf("list from dovecot: %d", c)
+	}
+	if c := do("GET", "/internal/guard/list", "127.0.0.1:1", "", "").Code; c != 401 {
+		t.Fatalf("list without token: %d", c)
+	}
+	rec := do("GET", "/internal/guard/list", "127.0.0.1:1", auth, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ip":"198.51.100.33"`) {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	if c := do("POST", "/internal/guard/unblock", "[::1]:1", auth, "target=").Code; c != 400 {
+		t.Fatalf("empty target: %d", c)
+	}
+	rec = do("POST", "/internal/guard/unblock", "[::1]:1", auth, "target=198.51.100.33")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"removed":1`) || g.Check(guard.Mail, "198.51.100.33", now).Blocked {
+		t.Fatalf("unblock: %d %s", rec.Code, rec.Body.String())
+	}
+	for i := 0; i < 10; i++ {
+		g.Fail(guard.Login, "198.51.100.34", now)
+	}
+	rec = do("POST", "/internal/guard/unblock", "127.0.0.1:1", auth, "target=all")
+	if rec.Code != 200 || len(g.Blocked(now)) != 0 {
+		t.Fatalf("unblock all: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurityShowsGatewayBlocks(t *testing.T) {
+	gw := netip.MustParseAddr("172.31.250.1")
+	g, err := guard.New(guard.Options{Exempt: []netip.Prefix{netip.PrefixFrom(gw, 32)}, Gateway: gw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slept []time.Duration
+	e := newEnvWith(t, withGuard(g, &slept))
+	su := e.loginAs("admin")
+	b := expectStatus(t, e.get("/security", su.c), 200, "security page")
+	if !strings.Contains(b, "koruma çalışmıyor olabilir") || strings.Contains(b, "userland-proxy") {
+		t.Fatal("fresh page: want 'no policy request yet' and no gateway warning")
+	}
+	login := strings.Repeat("a", 70) + "@ornek.test"
+	for i := 0; i < 10; i++ {
+		g.FailMail("172.31.250.1", login, strconv.Itoa(i), e.clock.Now())
+	}
+	g.NotePolicyRequest(e.clock.Now())
+	b = expectStatus(t, e.get("/security", su.c), 200, "security page")
+	for _, want := range []string{login, "userland-proxy", "2026-12-18 10:00:00"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("security page lacks %q", want)
+		}
+	}
+	res := e.post(su, "/security/unblock", url.Values{"bucket": {"gateway"}, "ip": {login}})
+	if res.StatusCode != http.StatusSeeOther || g.CheckMail("172.31.250.1", login, e.clock.Now()).Blocked {
+		t.Fatalf("gateway unblock: %d", res.StatusCode)
 	}
 }

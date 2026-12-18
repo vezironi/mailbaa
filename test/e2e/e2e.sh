@@ -658,6 +658,14 @@ conf="$("${DC[@]}" exec -T dovecot doveconf -n 2>&1 | sed -n '/^auth_policy {/,/
 grep -qx '  server_url = http://panel:8081/auth-policy' <<<"$conf" || fail "auth_policy server_url" "$conf"
 grep -qx '  reject_on_fail = no' <<<"$conf" || fail "auth_policy reject_on_fail" "$conf"
 grep -qx '  hash_nonce = # hidden, use -P to show it' <<<"$conf" || fail "auth_policy hash_nonce not set" "$conf"
+# The API header (token) is printed by doveconf -n, which only root can run
+# with this config: the daemon user cannot, and the logs never show it.
+PTOK="$("${DC[@]}" exec -T panel cat /data/agent/policy_token | tr -d '[:space:]')"
+[ "${#PTOK}" = 64 ] || fail "policy token unreadable as root in the panel"
+out="$("${DC[@]}" exec -T dovecot su -s /bin/sh dovecot -c 'doveconf -n' 2>&1 || true)"
+if grep -qF "$PTOK" <<<"$out"; then fail "doveconf as user dovecot reveals the policy token"; fi
+logs="$("${DC[@]}" logs --no-color 2>&1)"
+if grep -qF "$PTOK" <<<"$logs"; then fail "the policy token appears in the container logs"; fi
 # The policy endpoint answers only Dovecot's address.
 code="$(t curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -d '{"remote":"192.0.2.1"}' 'http://panel:8081/auth-policy?command=allow')"
 [ "$code" = 403 ] || fail "auth-policy from the tester: HTTP $code, want 403"
@@ -668,6 +676,14 @@ imap_rc() { # user pass -> curl exit code (0 ok, 67 login denied)
 }
 rc="$(imap_rc veli@ornek.test "$VELI_PW")"
 [ "$rc" = 0 ] || fail "control: correct IMAP login before the attack: curl exit $rc"
+# A client retrying one stale password is not an attack: 20 times the same
+# wrong password counts once.
+for i in $(seq 1 20); do
+	rc="$(imap_rc ayse@diger.test "stale-password")"
+	[ "$rc" = 67 ] || fail "stale password attempt $i: curl exit $rc, want 67"
+done
+rc="$(imap_rc ayse@diger.test "$AYSE_PW")"
+[ "$rc" = 0 ] || fail "20x the same wrong password blocked the tester: curl exit $rc"
 for i in $(seq 1 11); do
 	rc="$(imap_rc veli@ornek.test "wrong-$i")"
 	[ "$rc" = 67 ] || fail "wrong IMAP login $i: curl exit $rc, want 67"
@@ -695,9 +711,19 @@ panel_page /security
 if grep -qF "<code>$TIP</code>" <<<"$PAGE"; then fail "$TIP still listed after unblock" "$PAGE"; fi
 rc="$(imap_rc veli@ornek.test "$VELI_PW")"
 [ "$rc" = 0 ] || fail "IMAP login after unblock: curl exit $rc"
+# Recovery without the panel: block again, lift it with the CLI.
+for i in $(seq 1 10); do imap_rc veli@ornek.test "again-$i" >/dev/null; done
+rc="$(imap_rc veli@ornek.test "$VELI_PW")"
+[ "$rc" = 67 ] || fail "second block: correct password accepted (curl exit $rc)"
+out="$("${DC[@]}" exec -T panel mailbaa guard list 2>&1)" || fail "mailbaa guard list" "$out"
+grep -qE "^mail +$TIP " <<<"$out" || fail "guard list lacks $TIP" "$out"
+out="$("${DC[@]}" exec -T panel mailbaa guard unblock "$TIP" 2>&1)" || fail "mailbaa guard unblock" "$out"
+grep -qF "unblocked $TIP" <<<"$out" || fail "guard unblock output" "$out"
+rc="$(imap_rc veli@ornek.test "$VELI_PW")"
+[ "$rc" = 0 ] || fail "IMAP login after CLI unblock: curl exit $rc"
 code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj2 -b /tmp/cj2 \
 	--data-urlencode "csrf=$login_csrf" --data-urlencode username=admin --data-urlencode "password=$ADMIN_PW" https://panel/login)"
 [ "$code" = 303 ] || fail "panel login after unblock: HTTP $code, want 303"
-pass "tester $TIP: 11 wrong -> correct password refused, panel login 429; unblocked via /security -> IMAP and panel login work; policy.conf 600 root; :8081 refuses the tester"
+pass "tester $TIP: same wrong password 20x -> not blocked; 11 distinct wrong -> correct password refused, panel login 429; /security unblock -> IMAP and panel login work; blocked again -> 'mailbaa guard unblock' works; policy.conf 600 root, token not in logs or daemon doveconf; :8081 refuses the tester"
 
 echo "ALL PASSED"

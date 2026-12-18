@@ -149,12 +149,12 @@ func TestGatewayNeverBlocked(t *testing.T) {
 
 func TestAllowlistCIDR(t *testing.T) {
 	g := newTestGuard(t, nil)
-	pfx, err := ParseAllowlist("192.0.2.0/24\n2001:db8::/32, 198.51.100.200")
+	pfx, err := ParseAllowlist("192.0.2.0/24\n2001:db8::/48, 198.51.100.200")
 	if err != nil {
 		t.Fatal(err)
 	}
 	g.SetAllowlist(pfx)
-	for _, ip := range []string{"192.0.2.99", "2001:db8:1::5", "198.51.100.200"} {
+	for _, ip := range []string{"192.0.2.99", "2001:db8:0:1::5", "198.51.100.200"} {
 		failN(g, Mail, ip, 20, t0)
 		if g.Check(Mail, ip, t0).Blocked {
 			t.Fatalf("allowlisted %s blocked", ip)
@@ -164,12 +164,12 @@ func TestAllowlistCIDR(t *testing.T) {
 	if !g.Check(Mail, "192.0.3.1", t0).Blocked {
 		t.Fatal("address outside the allowlist not blocked")
 	}
-	for _, bad := range []string{"192.0.2.0/33", "nope", "10.0.0.0/8; rm", "0.0.0.0/0", "::/0"} {
+	for _, bad := range []string{"192.0.2.0/33", "nope", "10.0.0.0/8; rm", "0.0.0.0/0", "::/0", "2001:db8::/47"} {
 		if _, err := ParseAllowlist(bad); err == nil {
 			t.Errorf("ParseAllowlist(%q) accepted", bad)
 		}
 	}
-	if got := FormatAllowlist(pfx); got != "192.0.2.0/24\n2001:db8::/32\n198.51.100.200/32" {
+	if got := FormatAllowlist(pfx); got != "192.0.2.0/24\n2001:db8::/48\n198.51.100.200/32" {
 		t.Fatalf("format: %q", got)
 	}
 	// Adding an address to the allowlist lifts its block.
@@ -253,10 +253,10 @@ func TestPersistedAcrossRestart(t *testing.T) {
 	p := openPanel(t)
 	g := newTestGuard(t, NewSQLStore(p))
 	failN(g, Mail, "198.51.100.40", 10, t0)
-	// Counts are written at most once a minute per IP: the first failure
-	// and the one a minute later reach the DB, the four between do not.
+	// Counts reach the DB by Flush (Run: once a minute); blocks at once.
 	failN(g, Login, "198.51.100.41", 5, t0)
 	g.Fail(Login, "198.51.100.41", t0.Add(61*time.Second))
+	g.Flush()
 	g2 := newTestGuard(t, NewSQLStore(p))
 	d := g2.Check(Mail, "198.51.100.40", t0.Add(time.Minute))
 	if !d.Blocked || !d.Until.Equal(t0.Add(30*time.Minute)) {
@@ -287,29 +287,3 @@ func TestPersistedAcrossRestart(t *testing.T) {
 		t.Fatal("second unblock reported a change")
 	}
 }
-
-func TestCountWritesThrottled(t *testing.T) {
-	st := &countingStore{}
-	g := newTestGuard(t, st)
-	ip := "198.51.100.60"
-	for i := 0; i < 5; i++ {
-		g.Fail(Mail, ip, t0.Add(time.Duration(i)*time.Second))
-	}
-	if st.saves != 1 {
-		t.Fatalf("%d saves for 5 failures within a minute, want 1", st.saves)
-	}
-	g.Fail(Mail, ip, t0.Add(61*time.Second))
-	if st.saves != 2 {
-		t.Fatalf("%d saves after a minute, want 2", st.saves)
-	}
-	failN(g, Mail, ip, 4, t0.Add(62*time.Second)) // the 10th failure blocks: written at once
-	if st.saves != 3 {
-		t.Fatalf("%d saves after the block, want 3", st.saves)
-	}
-}
-
-type countingStore struct{ saves int }
-
-func (c *countingStore) Load() ([]Record, error)     { return nil, nil }
-func (c *countingStore) Save(Record) error           { c.saves++; return nil }
-func (c *countingStore) Delete(string, string) error { return nil }

@@ -6,13 +6,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"mailbaa/internal/db"
+	"mailbaa/internal/guard"
 	"mailbaa/internal/store"
 	"mailbaa/internal/web"
 )
@@ -360,6 +363,50 @@ func TestPrepareAuthPolicy(t *testing.T) {
 	t.Setenv("MAILBAA_IP_PREFIX", "10.88")
 	if _, _, _, err := prepare(cfg, io.Discard); err == nil {
 		t.Fatal("bad MAILBAA_IP_PREFIX accepted")
+	}
+}
+
+func TestGuardCLI(t *testing.T) {
+	g, err := guard.New(guard.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := 0; i < 10; i++ {
+		g.Fail(guard.Mail, "203.0.113.7", now)
+	}
+	tok := strings.Repeat("ab", 32)
+	srv := httptest.NewServer(web.PolicyHandler(g, netip.MustParseAddr("172.31.250.10"), tok, nil))
+	defer srv.Close()
+	dir := t.TempDir()
+	tf := filepath.Join(dir, "policy_token")
+	os.WriteFile(tf, []byte(tok+"\n"), 0o600)
+	cli := func(args ...string) (int, string) {
+		var out bytes.Buffer
+		code := run(append([]string{"guard"}, args...), nil, &out)
+		return code, out.String()
+	}
+	if code, out := cli("list", "-url", srv.URL, "-token-file", tf); code != 0 || !strings.Contains(out, "203.0.113.7") || !strings.Contains(out, "mail") {
+		t.Fatalf("list: %d %q", code, out)
+	}
+	if code, out := cli("unblock", "203.0.113.7", "-url", srv.URL, "-token-file", tf); code != 0 || !strings.Contains(out, "1 records removed") {
+		t.Fatalf("unblock: %d %q", code, out)
+	}
+	if g.Check(guard.Mail, "203.0.113.7", now).Blocked {
+		t.Fatal("still blocked")
+	}
+	if code, out := cli("list", "-url", srv.URL, "-token-file", tf); code != 0 || !strings.Contains(out, "no active blocks") {
+		t.Fatalf("list after: %d %q", code, out)
+	}
+	bad := filepath.Join(dir, "bad")
+	os.WriteFile(bad, []byte(strings.Repeat("cd", 32)), 0o600)
+	if code, out := cli("unblock", "all", "-url", srv.URL, "-token-file", bad); code != 1 || !strings.Contains(out, "401") {
+		t.Fatalf("wrong token: %d %q", code, out)
+	}
+	for _, args := range [][]string{{}, {"nope"}, {"unblock"}, {"unblock", "-url", "x"}} {
+		if code, _ := cli(args...); code != 2 {
+			t.Errorf("guard %v: code %d, want 2", args, code)
+		}
 	}
 }
 
