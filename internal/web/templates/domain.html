@@ -140,6 +140,9 @@
   </form>
   {{end}}
   {{end}}
+  {{with .Data.DKIMNoZone}}
+  <p class="warn">{{t $.Lang "dkim.cleanup.no_zone"}} {{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</p>
+  {{end}}
   {{if .Data.DKIMRetired}}
   <h3>{{t .Lang "dkim.retired_title"}}</h3>
   <p>{{t .Lang "dkim.retired_note"}}</p>

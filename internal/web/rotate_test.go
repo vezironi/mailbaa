@@ -396,3 +396,57 @@ func mustRetired(t *testing.T, e *dnsEnv) []store.DKIMKeyInfo {
 	}
 	return ret
 }
+
+func TestCleanupZoneNotFoundNotMarked(t *testing.T) {
+	cleanup := func(e *dnsEnv, s session, tok int64) string {
+		res := e.dkimPost(s, e.own.ID, "cleanup", url.Values{"token_id": {strconv.FormatInt(tok, 10)}})
+		expectStatus(t, res, http.StatusSeeOther, "cleanup")
+		return res.Header.Get("Location")
+	}
+	t.Run("no zone in the account", func(t *testing.T) {
+		e := newDNSEnv(t)
+		delete(e.cf.zones, "own.com") // token of the wrong account
+		e.retire("mbold8", "PUBOLD8", 8*24*time.Hour)
+		s := e.loginAs("dadmin")
+		tok := e.addToken(s, "Benim", ownToken)
+		loc := cleanup(e, s, tok)
+		if !strings.Contains(loc, "warn=dkim_cleanup_unverified") || !strings.Contains(loc, "nozone=own.com") {
+			t.Fatalf("redirect %q", loc)
+		}
+		if k := mustRetired(t, e); !k[0].CleanedAt.IsZero() {
+			t.Fatalf("marked cleaned without a zone: %+v", k)
+		}
+		// Fragments are a browser matter; the test client would keep them in the query.
+		page := expectStatus(t, e.get(strings.Split(loc, "#")[0], s.c), 200, "page")
+		for _, want := range []string{tr("dkim.cleanup.unverified"), "own.com", "mbold8._domainkey.own.com", tr("dkim.cleanup")} {
+			if !strings.Contains(page, want) {
+				t.Fatalf("page lacks %q:\n%s", want, page)
+			}
+		}
+	})
+	t.Run("zone only for the domain, not the alias", func(t *testing.T) {
+		e := newDNSEnv(t)
+		if err := e.st.CreateDomainAlias("own.org", e.own.ID); err != nil { // no own.org zone
+			t.Fatal(err)
+		}
+		e.retire("mbold8", "PUBOLD8", 8*24*time.Hour)
+		e.cf.seed("z-own", cloudflare.NewRecord("TXT", "mbold8._domainkey.own.com", "v=DKIM1; k=rsa; p=PUBOLD8"))
+		s := e.loginAs("dadmin")
+		tok := e.addToken(s, "Benim", ownToken)
+		loc := cleanup(e, s, tok)
+		if len(e.cf.deletes) != 1 {
+			t.Fatalf("deletes = %+v", e.cf.deletes)
+		}
+		if !strings.Contains(loc, "nozone=own.org") || strings.Contains(loc, "nozone=own.com") {
+			t.Fatalf("redirect %q", loc)
+		}
+		if k := mustRetired(t, e); !k[0].CleanedAt.IsZero() {
+			t.Fatalf("marked cleaned with an unchecked alias: %+v", k)
+		}
+		// Names not of this domain are not echoed.
+		page := expectStatus(t, e.get(domainURL(e.own.ID)+"?warn=dkim_cleanup_unverified&nozone=evil.example", s.c), 200, "page")
+		if strings.Contains(page, "evil.example") {
+			t.Fatal("foreign name echoed")
+		}
+	})
+}

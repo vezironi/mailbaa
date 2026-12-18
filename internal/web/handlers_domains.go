@@ -216,6 +216,7 @@ type domainPage struct {
 	Check           *checkView // last DNS check, nil when never checked
 	DKIMPending     *dkimPendingView
 	DKIMRetired     []dkimRetiredView // retired keys whose records may be deleted
+	DKIMNoZone      []string          // names the last cleanup found no zone for
 	Tokens          []store.CFToken   // the admin's tokens, for the DKIM cleanup
 	Error           string            // i18n key
 	ErrorArg        string            // argument of Error, if it takes one

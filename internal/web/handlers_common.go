@@ -176,6 +176,8 @@ func warnKey(r *http.Request) string {
 		return "dkim.cleanup.none"
 	case "dkim_cleanup_failed":
 		return "dkim.cleanup.failed"
+	case "dkim_cleanup_unverified":
+		return "dkim.cleanup.unverified"
 	}
 	return ""
 }

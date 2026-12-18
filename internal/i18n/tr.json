@@ -197,6 +197,8 @@
   "dkim.cleanup_hint": "Yalnızca yukarıdaki adlarda, eski anahtarın kendisini içeren TXT kayıtları silinir; başka hiçbir kayda dokunulmaz.",
   "dkim.cleanup": "Eski kaydı Cloudflare'den sil",
   "dkim.cleanup.done": "Eski DKIM kayıtları Cloudflare'den silindi.",
+  "dkim.cleanup.unverified": "Bazı adlar bu Cloudflare hesabında aranamadı; eski kayıtlar silinmiş sayılmadı ve not sayfada kalıyor.",
+  "dkim.cleanup.no_zone": "Bölge bulunamadı — elle kontrol edin:",
   "dkim.cleanup.none": "Cloudflare'de silinecek eski DKIM kaydı bulunamadı.",
   "dkim.cleanup.failed": "Eski DKIM kayıtlarının bir kısmı silinemedi. Ayrıntılar sunucu günlüğünde; token'ın DNS düzenleme izni olduğundan emin olun.",
   "dns.purpose.mx": "Gelen posta (MX)",

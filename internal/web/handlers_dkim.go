@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -92,6 +93,21 @@ func (s *Server) cleanupKeys(domainID int64) ([]store.DKIMKeyInfo, error) {
 
 // dkimView fills the DKIM rotation part of the domain page.
 func (s *Server) dkimView(r *http.Request, d store.Domain, page *domainPage) error {
+	// Names a cleanup could not search (?nozone=), only this domain's own.
+	if nz := r.URL.Query()["nozone"]; len(nz) > 0 {
+		names, err := s.allDKIMNames(d)
+		if err != nil {
+			return err
+		}
+		for _, n := range nz {
+			for _, own := range names {
+				if strings.EqualFold(n, own) {
+					page.DKIMNoZone = append(page.DKIMNoZone, own)
+					break
+				}
+			}
+		}
+	}
 	sel, pub, ok, err := s.store.PendingDKIMKey(d.ID)
 	if err != nil {
 		return err
@@ -281,20 +297,25 @@ func (s *Server) handleDKIMCleanup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), dnsTimeout)
 	defer cancel()
 	deleted, failed := 0, 0
-	selFailed := map[string]bool{} // selectors with a failure on some name
+	selFailed := map[string]bool{} // selectors not verified clean on some name
+	var noZone []string
 	for _, n := range names {
 		if len(keys) == 0 {
 			break
 		}
 		zone, err := del.FindZone(ctx, n)
 		if err != nil {
-			// A domain not in this account has nothing to clean up here.
-			if !errors.Is(err, cloudflare.ErrZoneNotFound) {
+			// Not verified: no selector is marked cleaned unless every
+			// name was searched. A zone missing from this account (wrong
+			// token, other DNS provider) is reported for a manual check.
+			for _, k := range keys {
+				selFailed[k.Selector] = true
+			}
+			if errors.Is(err, cloudflare.ErrZoneNotFound) {
+				noZone = append(noZone, n)
+			} else {
 				log.Printf("web: dkim cleanup %s: find zone %s: %v", d.Name, n, err)
 				failed++
-				for _, k := range keys {
-					selFailed[k.Selector] = true
-				}
 			}
 			continue
 		}
@@ -343,8 +364,14 @@ func (s *Server) handleDKIMCleanup(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case failed > 0:
 		warn = "dkim_cleanup_failed"
+	case len(noZone) > 0:
+		warn = "dkim_cleanup_unverified"
 	case deleted > 0:
 		warn = "dkim_cleaned"
 	}
-	redirect(w, r, domainURL(d.ID)+"?warn="+warn+"#dkim")
+	q := url.Values{"warn": {warn}}
+	if len(noZone) > 0 {
+		q["nozone"] = noZone
+	}
+	redirect(w, r, domainURL(d.ID)+"?"+q.Encode()+"#dkim")
 }
