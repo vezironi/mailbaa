@@ -1,0 +1,202 @@
+#!/bin/sh
+# mailbaa installer for Debian/Ubuntu. Run from the repository directory:
+#
+#   sudo sh install.sh
+#
+# Steps: OS check; Docker (installed only after you confirm, with Docker's
+# official convenience script); hostname, ACME e-mail and public IP; .env
+# (mode 0600, kept when it already exists); free ports 25/80/443; outbound
+# port 25 test (warning only); docker compose up -d --build; panel health;
+# the first super admin; the panel address and next steps.
+# Root is needed for installing Docker and, usually, for using it.
+set -eu
+
+die() {
+	printf 'hata: %s\n' "$*" >&2
+	exit 1
+}
+info() { printf '%s\n' "$*"; }
+warn() { printf 'UYARI: %s\n' "$*" >&2; }
+
+cd "$(dirname -- "$0")"
+[ -f docker-compose.yml ] || die "docker-compose.yml bulunamadı; install.sh'i mailbaa deposunun içinden çalıştırın"
+
+# ask PROMPT DEFAULT: reads a line into REPLY (DEFAULT when empty).
+ask() {
+	if [ -n "$2" ]; then
+		printf '%s [%s]: ' "$1" "$2"
+	else
+		printf '%s: ' "$1"
+	fi
+	IFS= read -r REPLY || REPLY=""
+	[ -n "$REPLY" ] || REPLY=$2
+}
+
+# yes_no PROMPT: true for y/e (yes/evet); default no.
+yes_no() {
+	printf '%s [e/H]: ' "$1"
+	IFS= read -r ans || ans=""
+	case "$ans" in
+	e | E | evet | Evet | y | Y | yes | Yes) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# read_secret PROMPT: reads a line without echo into REPLY.
+read_secret() {
+	printf '%s' "$1"
+	if [ -t 0 ]; then
+		stty -echo
+		IFS= read -r REPLY || REPLY=""
+		stty echo
+		printf '\n'
+	else
+		IFS= read -r REPLY || REPLY=""
+	fi
+}
+
+# --- 1. Operating system -----------------------------------------------------
+[ -r /etc/os-release ] || die "/etc/os-release yok; yalnızca Debian ve Ubuntu destekleniyor"
+# shellcheck disable=SC1091
+. /etc/os-release
+case " ${ID:-} ${ID_LIKE:-} " in
+*" debian "* | *" ubuntu "*) info "İşletim sistemi: ${PRETTY_NAME:-$ID}" ;;
+*) die "desteklenmeyen işletim sistemi (${PRETTY_NAME:-${ID:-?}}); yalnızca Debian ve Ubuntu destekleniyor" ;;
+esac
+
+# --- 2. Docker ----------------------------------------------------------------
+if ! command -v docker >/dev/null 2>&1; then
+	info "Docker kurulu değil. Docker'ın resmi kurulum betiği şu komutla çalıştırılabilir (root gerekir):"
+	info "  curl -fsSL https://get.docker.com | sh"
+	if yes_no "Bu komut şimdi çalıştırılsın mı?"; then
+		[ "$(id -u)" = 0 ] || die "Docker kurulumu root ister; install.sh'i sudo ile yeniden çalıştırın"
+		command -v curl >/dev/null 2>&1 || die "curl yok: apt-get install -y curl"
+		curl -fsSL https://get.docker.com | sh
+	else
+		die "Docker olmadan kurulum yapılamaz; Docker'ı kurup install.sh'i yeniden çalıştırın"
+	fi
+fi
+docker compose version >/dev/null 2>&1 || die "docker compose (v2) bulunamadı; Docker'ı güncelleyin (docker-compose-plugin)"
+docker info >/dev/null 2>&1 || die "Docker'a erişilemiyor; root olarak ya da docker grubundaki bir kullanıcıyla çalıştırın"
+
+# --- 3. Settings (.env) ----------------------------------------------------------
+write_env=1
+if [ -f .env ]; then
+	info ".env zaten var; mevcut ayarlar korunuyor."
+	write_env=0
+	if ! yes_no "Kuruluma mevcut .env ile devam edilsin mi? (Hayır: çıkılır, .env değişmez)"; then
+		info "Çıkılıyor; .env değiştirilmedi."
+		exit 0
+	fi
+fi
+
+if [ "$write_env" = 1 ]; then
+	default_host=$(hostname -f 2>/dev/null || hostname)
+	while :; do
+		ask "Posta sunucusunun adı (ör. mail.ornek.com)" "$default_host"
+		host=$(printf '%s' "$REPLY" | tr '[:upper:]' '[:lower:]')
+		case "$host" in
+		*.*) break ;;
+		*) warn "tam bir alan adı girin (ör. mail.ornek.com)" ;;
+		esac
+	done
+	ask "Let's Encrypt bildirimleri için e-posta (boş bırakılabilir)" ""
+	acme_email=$REPLY
+	detected_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+	ask "Sunucunun genel IP adresi" "$detected_ip"
+	public_ip=$REPLY
+	[ -n "$public_ip" ] || warn "genel IP boş; panelde Ayarlar sayfasından girebilirsiniz"
+	umask 077
+	{
+		printf '# mailbaa settings (install.sh). Keep this file private.\n'
+		printf 'MAILBAA_HOSTNAME=%s\n' "$host"
+		printf 'MAILBAA_ACME=true\n'
+		printf 'MAILBAA_ACME_EMAIL=%s\n' "$acme_email"
+		printf 'MAILBAA_PUBLIC_IP=%s\n' "$public_ip"
+	} >.env.tmp
+	chmod 600 .env.tmp
+	mv .env.tmp .env
+	umask 022
+	info ".env yazıldı (izinler 0600)."
+else
+	host=$(sed -n 's/^MAILBAA_HOSTNAME=//p' .env | head -n 1)
+	[ -n "$host" ] || die ".env içinde MAILBAA_HOSTNAME yok"
+	chmod 600 .env
+fi
+
+# --- 4. Ports and outbound SMTP ----------------------------------------------------
+running=$(docker compose ps --status running -q 2>/dev/null || true)
+if [ -z "$running" ] && command -v ss >/dev/null 2>&1; then
+	busy=""
+	for p in 25 80 443; do
+		if ss -Hltn "sport = :$p" 2>/dev/null | grep -q .; then
+			busy="$busy $p"
+		fi
+	done
+	[ -z "$busy" ] || die "şu portlar başka bir program tarafından kullanılıyor:$busy (ss -ltnp ile bakın; ör. apache2, nginx, exim4, postfix durdurulmalı)"
+	info "Port 25, 80 ve 443 boş."
+fi
+
+out25=1
+if command -v nc >/dev/null 2>&1; then
+	nc -z -w5 gmail-smtp-in.l.google.com 25 >/dev/null 2>&1 || out25=0
+elif command -v timeout >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then
+	timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' >/dev/null 2>&1 || out25=0
+else
+	out25=2
+fi
+case "$out25" in
+1) info "Dışarıya port 25 açık." ;;
+0) warn "dışarıya port 25 bağlantısı kurulamadı; sağlayıcınız engelliyor olabilir. Gönderim için engeli kaldırtın ya da panelden bir relay (dış SMTP) ayarlayın." ;;
+*) warn "giden port 25 test edilemedi (nc veya bash yok)." ;;
+esac
+
+# --- 5. Start ------------------------------------------------------------------
+info "Konteynerler derleniyor ve başlatılıyor (ilk seferde birkaç dakika sürebilir)..."
+docker compose up -d --build
+
+info "Panelin hazır olması bekleniyor..."
+i=0
+until docker compose exec -T panel mailbaa health >/dev/null 2>&1; do
+	i=$((i + 2))
+	if [ "$i" -ge 180 ]; then
+		docker compose logs --no-color --tail 30 panel >&2 || true
+		die "panel 180 saniye içinde hazır olmadı (kayıtlar yukarıda)"
+	fi
+	sleep 2
+done
+info "Panel çalışıyor."
+
+# --- 6. First admin ----------------------------------------------------------------
+# A re-run (existing .env) usually has its admin already: ask first.
+if [ "$write_env" = 1 ] || yes_no "Yeni bir süper yönetici oluşturulsun mu? (Zaten varsa Hayır deyin)"; then
+	while :; do
+		ask "İlk yöneticinin kullanıcı adı" "admin"
+		admin_user=$REPLY
+		read_secret "Şifre (en az 10 karakter): "
+		pw1=$REPLY
+		read_secret "Şifre (tekrar): "
+		if [ "$pw1" != "$REPLY" ]; then
+			warn "şifreler aynı değil"
+			continue
+		fi
+		if printf '%s\n' "$pw1" | docker compose exec -T panel mailbaa admin create -username "$admin_user" -password-stdin -role super; then
+			break
+		fi
+		warn "yönetici oluşturulamadı; tekrar deneyin"
+	done
+	pw1=""
+fi
+
+# --- 7. Done ---------------------------------------------------------------------------
+info ""
+info "Kurulum tamam."
+info "  Panel:   https://$host/"
+info "  Sürüm:   $(git describe --tags --always --dirty 2>/dev/null || printf 'unknown')"
+info ""
+info "Sonraki adımlar:"
+info "  1. DNS: $host için A (ve varsa AAAA) kaydı bu sunucuya yönlenmeli; sertifika bundan sonra alınır."
+info "  2. Panelde domain ekleyin; DNS sihirbazı MX/SPF/DKIM/DMARC kayıtlarını gösterir (Cloudflare ile otomatik)."
+info "  3. Sağlayıcınızın panelinden PTR (ters DNS) kaydını $host yapın."
+info "  4. Yedek: scripts/mailbaa backup (tam) ve panelde Ayarlar > Yedek ayarları (günlük)."
+info "  5. İki adımlı doğrulamayı panelde Hesabım sayfasından açın."

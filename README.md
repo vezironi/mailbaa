@@ -7,50 +7,88 @@ Postfix + Dovecot + Rspamd, hepsi Docker Compose ile.
 
 ## Gerekenler
 
-- Bir Linux VPS (sanal sunucu)
-- Docker ve Docker Compose
+- Bir Linux VPS (sanal sunucu); `install.sh` Debian ve Ubuntu içindir
+- Docker ve Docker Compose v2 (yoksa `install.sh` onayınızla kurar)
 - 25 numaralı portun açık olması (bazı sağlayıcılar varsayılan olarak kapatır; destekten açtırın)
 - Sunucu adı için bir DNS A kaydı, örneğin `mail.example.com` → sunucunun IP adresi
 
 ## Hızlı başlangıç
 
-1. Proje klasöründe bir `.env` dosyası oluşturun (Docker Compose bunu kendiliğinden okur):
+Debian ya da Ubuntu bir sunucuda, depoyu klonladıktan sonra proje klasöründe:
 
-   ```sh
-   MAILBAA_HOSTNAME=mail.example.com
-   MAILBAA_PUBLIC_IP=203.0.113.10
-   MAILBAA_ACME_EMAIL=siz@example.com
-   ```
+```sh
+sudo sh install.sh
+```
 
-   Değişkenlerin hepsi aşağıdaki [Ortam değişkenleri](#ortam-değişkenleri) tablosunda.
+Kurulum betiği:
 
-2. Sunucuyu başlatın:
+- Docker yoksa Docker'ın resmi kurulum komutunu (`curl -fsSL https://get.docker.com | sh`)
+  gösterir ve **onayınızı alarak** çalıştırır;
+- sunucu adını, Let's Encrypt e-postasını ve genel IP adresini sorar (IP,
+  sunucunun varsayılan rotasından tahmin edilir) ve `.env` dosyasını yazar
+  (izinler `0600`). Betik tekrar çalıştırılırsa mevcut `.env` korunur;
+- 25, 80 ve 443 numaralı portların boş olduğunu ve dışarıya port 25 ile
+  bağlanılabildiğini kontrol eder (giden 25 kapalıysa yalnızca uyarır);
+- `docker compose up -d --build` ile yığını başlatır, panelin hazır olmasını
+  bekler, ilk süper yöneticiyi oluşturur (şifre ekranda görünmez) ve panelin
+  adresini yazar.
 
-   ```sh
-   docker compose up -d
-   ```
+Ardından:
 
-3. İlk süper yöneticiyi oluşturun (`PASSWORD` yerine kendi şifrenizi yazın):
-
-   ```sh
-   printf '%s\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super
-   ```
-
-   Henüz hiç yönetici yoksa panel, açılışta bu komutu loglarına da yazar
-   (`docker compose logs panel`).
-
-4. Tarayıcıda `https://mail.example.com` adresini açın ve `admin` kullanıcısıyla giriş yapın.
-5. **Ayarlar** sayfasında sunucunun genel IP adresini kontrol edin ve sunucu adının
+1. Tarayıcıda `https://mail.example.com` adresini açın ve `admin` kullanıcısıyla giriş yapın.
+2. **Ayarlar** sayfasında sunucunun genel IP adresini kontrol edin ve sunucu adının
    A/AAAA kayıtlarını ekleyin (aşağıda: [Sunucu adının DNS kayıtları](#sunucu-adının-dns-kayıtları-aaaaa)).
-6. Panelden bir domain ekleyin ve domain sayfasındaki **DNS sihirbazı** ile kayıtlarını
+3. Panelden bir domain ekleyin ve domain sayfasındaki **DNS sihirbazı** ile kayıtlarını
    oluşturun (Cloudflare ile otomatik ya da elle).
-7. VPS sağlayıcınızın panelinden sunucu IP'si için PTR (ters DNS) kaydını `mail.example.com` olarak ayarlayın.
+4. VPS sağlayıcınızın panelinden sunucu IP'si için PTR (ters DNS) kaydını `mail.example.com` olarak ayarlayın.
    PTR olmadan gönderdiğiniz mailler çoğu zaman spam'e düşer.
-8. Domain sayfasındaki **Kontrol et** ile DNS'in doğru olduğunu doğrulayın.
+5. Domain sayfasındaki **Kontrol et** ile DNS'in doğru olduğunu doğrulayın.
 
 Sertifika Let's Encrypt'ten otomatik alınır; alınana kadar geçici, kendinden
 imzalı bir sertifika kullanılır. Bunun için 80 ve 443 numaralı portlar
 internetten erişilebilir olmalı.
+
+### Elle kurulum
+
+`install.sh` kullanmadan: proje klasöründe bir `.env` dosyası oluşturun
+(Docker Compose bunu kendiliğinden okur; değişkenlerin hepsi
+[Ortam değişkenleri](#ortam-değişkenleri) tablosunda):
+
+```sh
+MAILBAA_HOSTNAME=mail.example.com
+MAILBAA_PUBLIC_IP=203.0.113.10
+MAILBAA_ACME_EMAIL=siz@example.com
+```
+
+Sonra yığını başlatın ve ilk süper yöneticiyi oluşturun (`PASSWORD` yerine
+kendi şifrenizi yazın):
+
+```sh
+docker compose up -d --build
+printf '%s\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super
+```
+
+Henüz hiç yönetici yoksa panel, açılışta bu komutu loglarına da yazar
+(`docker compose logs panel`).
+
+## Sunucu komutu: `scripts/mailbaa`
+
+Kurulumdan sonraki işler için proje klasöründeki `scripts/mailbaa` betiği
+(Docker'a erişebilen bir kullanıcıyla, genelde `sudo` ile):
+
+| Komut | Ne yapar |
+|---|---|
+| `scripts/mailbaa install` | `install.sh`'i çalıştırır. |
+| `scripts/mailbaa update` | Önce tam yedek alır, sonra `git pull --ff-only` ve `docker compose up -d --build`; veritabanı geçişleri panel açılırken uygulanır. Çalışma ağacında kaydedilmemiş değişiklik varsa durur. Sonunda sürümü (`git describe`) yazar. |
+| `scripts/mailbaa backup [--with-queue]` | Tam yedek (aşağıda). |
+| `scripts/mailbaa restore <dosya>` | Yedeği geri yükler (aşağıda). |
+| `scripts/mailbaa status` | Sürüm, konteynerler, panelin durumu, son yedek, boş disk. |
+| `scripts/mailbaa admin create <kullanıcı> [--role super\|domain] [--domains 1,2]` | Yönetici oluşturur; şifreyi iki kez sorar. |
+| `scripts/mailbaa admin reset-2fa <kullanıcı>` | Yöneticinin 2FA'sını kaldırır (aşağıda: [2FA kurtarma](#2fa-kurtarma)). |
+| `scripts/mailbaa logs [hizmet...] [-f]` | Konteyner kayıtları (son 200 satır). |
+
+`-p PROJE` ve `-f COMPOSE_DOSYASI` seçenekleri (komuttan önce) `docker compose`'a
+aktarılır; göreli `-f` yolları proje klasörüne görelidir.
 
 ## Sunucu adının DNS kayıtları (A/AAAA)
 
@@ -148,6 +186,22 @@ bir kez gösterilir ve her biri bir kez kullanılabilir.
   zorunlu yapabilir. 2FA kurmamış bir yönetici giriş yaptıktan sonra yalnızca
   kurulum sayfasını görür. Telefonunu ve kurtarma kodlarını kaybeden başka bir
   yöneticinin 2FA'sını **Yöneticiler** sayfasından sıfırlayabilir.
+
+### 2FA kurtarma
+
+Tek süper yönetici telefonunu ve kurtarma kodlarını birlikte kaybederse panele
+giremez; 2FA'yı sunucudan kaldırın:
+
+```sh
+scripts/mailbaa admin reset-2fa admin
+# ya da: docker compose exec panel mailbaa admin reset-2fa -username admin
+```
+
+Komut yöneticinin TOTP sırrını, kurtarma kodlarını ve yarım kalmış 2FA
+girişlerini siler ve bir uyarı yazar: hesap bundan sonra yalnızca şifreyle
+girer. Giriş yapıp 2FA'yı **hemen** yeniden açın. Sunucuya erişebilen herkes bu
+komutu çalıştırabileceği için 2FA, sunucu erişimine karşı değil panel şifresinin
+çalınmasına karşı bir korumadır.
 
 ## API
 
@@ -300,18 +354,70 @@ Veriler Docker volume'larında durur:
 
 | Volume | İçindekiler |
 |---|---|
-| `mb-panel` | Panelin kendi veritabanı (yöneticiler, oturumlar, ayarlar, **DKIM özel anahtarları**, şifreli Cloudflare token'ları) ve `secret.key` (token'ları şifreleyen anahtar). |
+| `mb-panel` | Panelin kendi veritabanı (yöneticiler, oturumlar, ayarlar, **DKIM özel anahtarları**, şifreli Cloudflare token'ları ve relay şifresi) ve `secret.key` (bunları şifreleyen anahtar). |
 | `mb-db` | Posta veritabanı: domainler, posta kutuları, takma adlar. |
 | `mb-vmail` | Maillerin kendisi. |
 | `mb-dkim` | Rspamd'nin imzalarken okuduğu DKIM anahtar kopyaları (panel açılışta `mb-panel`'den yeniden yazar). |
 | `mb-certs` | TLS sertifikaları. |
+| `mb-agent` | İç ajan token'ı, kaba kuvvet korumasının token'ları, relay ayarı (`relay/relay.json`), Dovecot ana kullanıcı şifresi. |
+| `mb-backup` | Panelin zamanlanmış yedekleri ve `scripts/mailbaa backup` için ara kopyalar (yalnızca panel bağlar). |
 | `mb-postfix`, `mb-redis`, `mb-rspamd` | Posta kuyruğu ve geçici/öğrenme verileri. |
 
-**`mb-panel`, `mb-db` ve `mb-vmail`'i birlikte yedekleyin.** `mb-panel`'i
-kaybederseniz: yönetici hesapları gider, her domain için yeni DKIM anahtarı
-oluşturup DNS'e yeniden yayınlamanız gerekir ve kayıtlı Cloudflare token'ları
-çözülemez (silip yeniden ekleyin). Yalnızca `secret.key` kaybolursa da
-token'lar çözülemez.
+### Tam yedek (sunucuda)
+
+```sh
+scripts/mailbaa backup                # ./backups/mailbaa-<UTC zaman>.tar.gz (0600)
+scripts/mailbaa backup --with-queue   # posta kuyruğu (mb-postfix) da dahil
+```
+
+Yığın çalışırken alınabilir. Veritabanları canlı dosyalardan değil, panelin
+`VACUUM INTO` ile aldığı tutarlı anlık görüntülerden (`mailbaa backup-db`)
+gelir. Arşivde bunlar ve `mb-panel` (`secret.key`), `mb-dkim`, `mb-certs`,
+`mb-agent`, `mb-vmail` bulunur; bir `manifest` (sürüm, zaman, sunucu adı,
+volume'lar) ve her parçanın SHA-256 özeti (`SHA256SUMS`) de vardır. Arşiv
+`secret.key`'i ve tüm postaları içerir: sunucunun dışında güvenli bir yere
+kopyalayın ve orada da gizli tutun.
+
+### Geri yükleme
+
+```sh
+scripts/mailbaa restore backups/mailbaa-20261218T030000Z.tar.gz
+```
+
+Betik önce arşivi ve özetleri doğrular, sonra onay için sunucu adını yazmanızı
+ister. Ardından yığını durdurur, arşivdeki volume'ların içeriğini silip
+yedektekiyle değiştirir (arşivde olmayan volume'lar olduğu gibi kalır),
+veritabanı anlık görüntülerini yerine koyar ve **bütün** yığını yeniden başlatır
+(Dovecot ana şifreyi yalnızca açılışta okur), sonra panelin açılmasını bekler.
+Yeni bir sunucuya taşımak için: depoyu klonlayın, `.env`'i yazın (ya da
+`install.sh` ile kurun), arşivi kopyalayıp `restore` çalıştırın.
+
+`secret.key` ve panel veritabanı birbirine bağlıdır: panel açılışta
+veritabanındaki bir doğrulama değerini (`key_check`) anahtarla çözer; farklı
+yedeklerden gelmişlerse **başlamaz** ve kayıtlarında
+`secret.key bu panel.db ile eşleşmiyor` hatası görünür. İkisini aynı yedekten
+geri yükleyin.
+
+### Zamanlanmış yedek (panelden)
+
+**Ayarlar → Yedek ayarları** (süper yönetici): günlük yedek, saat (sunucu
+saati, **UTC**) ve saklanacak yedek sayısı (varsayılan 7; fazlası en eskiden
+başlayarak silinir). Panel her gün iki veritabanının anlık görüntüsünü,
+`secret.key`'i, DKIM anahtarlarını ve `mb-agent` dosyalarını tek arşive yazar
+(`mb-backup` volume'u, `/data/backups/scheduled`). Sayfada son çalışmanın
+zamanı ve sonucu görünür; **Şimdi yedekle** ile beklemeden alınır. Panel o saatte
+kapalıysa yedek bir sonraki açılışta alınır.
+
+Bu yedekte **mailler (Maildir) yoktur**; mailler için sunucuda
+`scripts/mailbaa backup` kullanın (ör. her gece cron ile). Zamanlanmış
+yedekler aynı sunucunun diskinde durur; dışarı kopyalayın:
+
+```sh
+docker compose cp panel:/data/backups/scheduled ./zamanlanmis-yedekler
+```
+
+Bu arşivler de `scripts/mailbaa restore` ile geri yüklenir (yalnızca
+veritabanları, anahtarlar, DKIM ve ajan dosyaları; mailler olduğu gibi kalır).
 
 Veritabanı ikiye bölünmeden önceki bir geliştirme kurulumunuz varsa volume'ları
 silip yeniden oluşturun (bütün veriler silinir):

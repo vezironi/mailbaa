@@ -40,7 +40,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout))
 }
 
-const usage = "usage: mailbaa <serve|migrate|admin create|guard list|guard unblock <ip|login|all>> [flags]"
+const usage = "usage: mailbaa <serve|migrate|admin create|admin reset-2fa|backup-db|health|guard list|guard unblock <ip|login|all>> [flags]"
 
 func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
@@ -51,11 +51,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	case "migrate":
 		return runMigrate(args[1:], stdout)
 	case "admin":
-		if len(args) < 2 || args[1] != "create" {
-			fmt.Fprintln(stdout, "usage: mailbaa admin create -db <path> -panel-db <path> -username <u> -password-stdin -role super|domain [-domains 1,3]")
-			return 2
+		switch {
+		case len(args) >= 2 && args[1] == "create":
+			return runAdminCreate(args[2:], stdin, stdout)
+		case len(args) >= 2 && args[1] == "reset-2fa":
+			return runAdminReset2FA(args[2:], stdout)
 		}
-		return runAdminCreate(args[2:], stdin, stdout)
+		fmt.Fprintln(stdout, "usage: mailbaa admin create -db <path> -panel-db <path> -username <u> -password-stdin -role super|domain [-domains 1,3]")
+		fmt.Fprintln(stdout, "       mailbaa admin reset-2fa -db <path> -panel-db <path> -username <u>")
+		return 2
+	case "backup-db":
+		return runBackupDB(args[1:], stdout)
+	case "health":
+		return runHealth(args[1:], stdout)
 	case "serve":
 		return runServe(args[1:], stdout)
 	case "guard":
@@ -271,6 +279,59 @@ type serveConfig struct {
 	// SetPolicy, when set, receives the send limiter and the Postfix
 	// address allowed to ask it (runServe serves it on -policy).
 	SetPolicy func(*policy.Limiter, netip.Addr)
+	// BackupDir is the panel's backup volume (/data/backups): scheduled
+	// backups go to its "scheduled" subdirectory; empty = off.
+	BackupDir string
+}
+
+// scheduledDir is where the scheduled backups go ("" when off).
+func scheduledDir(backupDir string) string {
+	if strings.TrimSpace(backupDir) == "" {
+		return ""
+	}
+	return filepath.Join(backupDir, "scheduled")
+}
+
+// agentDir is the agent volume (the token's directory; "" when off).
+func agentDir(tokenPath string) string {
+	if tokenPath == "" {
+		return ""
+	}
+	return filepath.Dir(tokenPath)
+}
+
+// keyCheckSetting holds Seal(keyCheckPlain): proof that secret.key and
+// panel.db belong together (both come back from the same backup).
+const (
+	keyCheckSetting = "key_check"
+	keyCheckPlain   = "mailbaa-key-check"
+)
+
+// errKeyMismatch is the startup refusal when secret.key cannot open the
+// panel DB's key check (Turkish for the admin, English for the logs).
+var errKeyMismatch = errors.New("secret.key bu panel.db ile eşleşmiyor: panel başlatılmadı. Aynı yedekten gelen secret.key ve panel.db'yi birlikte geri yükleyin " +
+	"(secret.key does not match panel.db: key_check cannot be opened; restore the secret.key that belongs to this panel.db)")
+
+// ensureKeyCheck verifies key against the stored key check, creating it
+// when absent (first start, or a panel DB from before the check existed).
+func ensureKeyCheck(st *store.Store, key []byte) error {
+	sealed, err := st.GetSetting(keyCheckSetting)
+	switch {
+	case err == nil:
+		b, err := secret.Open(key, sealed)
+		if err != nil || string(b) != keyCheckPlain {
+			return errKeyMismatch
+		}
+		return nil
+	case errors.Is(err, store.ErrNotFound):
+		v, err := secret.Seal(key, []byte(keyCheckPlain))
+		if err != nil {
+			return err
+		}
+		return st.SetSetting(keyCheckSetting, v)
+	default:
+		return err
+	}
 }
 
 // ipPrefix is MAILBAA_IP_PREFIX (first three octets of the compose
@@ -306,6 +367,11 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("secret key: %w", err)
 	}
+	if strings.TrimSpace(cfg.BackupDir) != "" {
+		if err := os.MkdirAll(cfg.BackupDir, 0o700); err != nil {
+			return nil, nil, nil, fmt.Errorf("backup directory: %w", err)
+		}
+	}
 	prefix := ipPrefix()
 	exempt, err := guard.ServiceExempt(prefix)
 	if err != nil {
@@ -334,6 +400,9 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	fail := func(err error) (http.Handler, *store.Store, func(), error) {
 		closeDBs()
 		return nil, nil, nil, err
+	}
+	if err := ensureKeyCheck(st, secretKey); err != nil {
+		return fail(err)
 	}
 	if err := st.SetSetting("hostname", strings.TrimSpace(cfg.Hostname)); err != nil {
 		return fail(err)
@@ -387,7 +456,8 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
-		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g, RelayFile: relayFile, Sieve: sieveOpen})
+		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g, RelayFile: relayFile, Sieve: sieveOpen,
+		Backup: web.BackupConfig{Dir: scheduledDir(cfg.BackupDir), SecretKeyFile: cfg.SecretKeyPath, AgentDir: agentDir(cfg.AgentTokenPath)}})
 	if cfg.SetGuard != nil {
 		cfg.SetGuard(g)
 	}
@@ -496,6 +566,7 @@ func runServe(args []string, stdout io.Writer) int {
 	fs.StringVar(&cfg.AgentTokenPath, "agent-token", defaultAgentTok, "mailbaa-agent bearer token file (created on first start; empty = none)")
 	fs.StringVar(&cfg.DKIMDir, "dkim-dir", "/data/dkim", "DKIM key directory")
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
+	fs.StringVar(&cfg.BackupDir, "backup-dir", "", "backup volume (scheduled backups go to <dir>/scheduled); empty = off")
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
 	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel)")
 	internalAddr := fs.String("internal", ":8081", "internal listen address (Dovecot auth policy, rspamd settings map; never publish it); empty = off")
@@ -620,6 +691,8 @@ func runServe(args []string, stdout io.Writer) int {
 	}
 	if ws, ok := h.(*web.Server); ok {
 		go syncRelay(ctx, ws, logf)
+		// Daily scheduled backups (settings on /settings/backup).
+		go ws.RunBackupScheduler(ctx)
 	}
 	// Failure counts reach the panel DB once a minute (blocks at once).
 	guardDone := make(chan struct{})

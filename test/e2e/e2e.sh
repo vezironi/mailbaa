@@ -1066,4 +1066,89 @@ code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj2 -b /
 [ "$code" = 303 ] || fail "panel login after unblock: HTTP $code, want 303"
 pass "tester $TIP: same wrong password 20x -> not blocked; 11 distinct wrong -> correct password refused, panel login 429; /security unblock -> IMAP and panel login work; blocked again -> 'mailbaa guard unblock' works; policy.conf 600 root, token not in logs or daemon doveconf; :8081 refuses the tester"
 
+# ---------------------------------------------------------------------------
+step "20. backups: scheduled archive from the panel; scripts/mailbaa backup -> down -v -> restore"
+# The host CLI runs here on the host (Git Bash on Windows, sh on Linux) with
+# this test's own project and overlay; it never touches another project.
+MB_CLI=(sh scripts/mailbaa -p "$PROJECT" -f docker-compose.yml -f test/e2e/docker-compose.test.yml)
+# Scheduled (panel-side) backup: "run now" writes a 0600 archive into
+# mb-backup, which only the panel mounts.
+SESSION_CSRF="$(panel_get /settings/backup | csrf_from)"
+[ -n "$SESSION_CSRF" ] || fail "no csrf on GET /settings/backup"
+res="$(panel_post /settings/backup "csrf=$SESSION_CSRF" enabled=0 enabled=1 time=03:00 keep=3)"
+[ "$res" = "303 https://panel/settings/backup?saved=1" ] || fail "POST /settings/backup" "$res"
+res="$(panel_post /settings/backup/run "csrf=$SESSION_CSRF")"
+[ "$res" = "303 https://panel/settings/backup?ran=1" ] || fail "POST /settings/backup/run" "$res $("${DC[@]}" logs --no-color --tail 10 panel)"
+out="$("${DC[@]}" exec -T panel sh -c 'stat -c "%a %u:%g %n" /data/backups /data/backups/scheduled/mailbaa-*.tar.gz' 2>&1)" ||
+	fail "stat scheduled archive" "$out"
+grep -qE '^700 5002:5002 /data/backups$' <<<"$out" || fail "/data/backups permissions" "$out"
+grep -qE '^600 5002:[0-9]+ /data/backups/scheduled/mailbaa-[0-9TZ]+\.tar\.gz$' <<<"$out" || fail "scheduled archive permissions" "$out"
+out="$("${DC[@]}" exec -T panel sh -c 'tar -tzf /data/backups/scheduled/mailbaa-*.tar.gz' 2>&1)" || fail "list scheduled archive" "$out"
+[ "$(tr -d '\r' <<<"$out" | LC_ALL=C sort | tr '\n' ' ')" = "SHA256SUMS db.tar manifest mb-agent.tar mb-dkim.tar mb-panel.tar " ] ||
+	fail "scheduled archive members" "$out"
+for svc in postfix dovecot rspamd; do
+	"${DC[@]}" exec -T "$svc" sh -c 'test ! -e /data/backups' || fail "$svc sees /data/backups"
+done
+
+# The earlier message (step 2) is in veli's INBOX before the backup.
+before="$(imap_uids veli@ornek.test "$VELI_PW" "$SUBJ2")"
+[ -n "${before// /}" ] || fail "step 2 message missing before the backup"
+bout="$("${MB_CLI[@]}" backup 2>&1)" || fail "scripts/mailbaa backup" "$bout"
+BACKUP_FILE="$(sed -n 's/^Yedek hazır: \([^ ]*\) .*/\1/p' <<<"$bout" | tr -d '\r')"
+[ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ] || fail "no archive reported" "$bout"
+members="$(tar -tzf "$BACKUP_FILE" | LC_ALL=C sort | tr '\n' ' ')"
+[ "$members" = "SHA256SUMS db.tar manifest mb-agent.tar mb-certs.tar mb-dkim.tar mb-panel.tar mb-vmail.tar " ] ||
+	fail "host archive members: $members"
+# The live panel.db never goes into the archive, only its snapshot.
+panel_members="$(tar -xzOf "$BACKUP_FILE" mb-panel.tar | tar -t)"
+if grep -q 'panel\.db' <<<"$panel_members"; then fail "mb-panel.tar holds the live panel.db" "$panel_members"; fi
+grep -qx './secret.key' <<<"$panel_members" || fail "mb-panel.tar lacks secret.key" "$panel_members"
+manifest="$(tar -xzOf "$BACKUP_FILE" manifest)"
+grep -qx 'hostname=mail.ornek.test' <<<"$manifest" || fail "manifest hostname" "$manifest"
+if [ "$(uname -s)" = Linux ]; then
+	[ "$(stat -c %a "$BACKUP_FILE")" = 600 ] || fail "archive mode $(stat -c %a "$BACKUP_FILE"), want 600"
+fi
+# A corrupted copy is refused before anything is stopped.
+mkdir -p backups/e2e-bad
+( cd backups/e2e-bad && tar -xzf "../../$BACKUP_FILE" && printf x >>manifest && tar -czf ../e2e-bad.tar.gz manifest SHA256SUMS db.tar mb-*.tar )
+rm -rf backups/e2e-bad
+if out="$(printf 'mail.ornek.test\n' | "${MB_CLI[@]}" restore backups/e2e-bad.tar.gz 2>&1)"; then fail "corrupted archive restored" "$out"; fi
+rm -f backups/e2e-bad.tar.gz
+grep -q 'sağlama toplamları tutmuyor' <<<"$out" || fail "corrupted archive: unexpected output" "$out"
+[ -n "$("${DC[@]}" ps --status running -q panel)" ] || fail "panel stopped by a refused restore"
+# Wrong confirmation: refused, nothing stopped.
+if out="$(printf 'yanlis\n' | "${MB_CLI[@]}" restore "$BACKUP_FILE" 2>&1)"; then fail "restore without the right confirmation" "$out"; fi
+[ -n "$("${DC[@]}" ps --status running -q panel)" ] || fail "panel stopped by a cancelled restore"
+
+"${DC[@]}" down -v >/dev/null 2>&1 || fail "down -v"
+if docker volume inspect "${PROJECT}_mb-vmail" >/dev/null 2>&1; then fail "mb-vmail survived down -v"; fi
+rout="$(printf 'mail.ornek.test\n' | "${MB_CLI[@]}" restore "$BACKUP_FILE" 2>&1)" || fail "scripts/mailbaa restore" "$rout"
+rm -f "$BACKUP_FILE"
+wait_port panel 443 60
+wait_port dovecot 993 60
+wait_port postfix 587 60
+after="$(imap_uids veli@ornek.test "$VELI_PW" "$SUBJ2")"
+[ "$after" = "$before" ] || fail "after restore: step 2 message UIDs '$after', want '$before'"
+# Panel DB, secret key (key check) and agent files came back together.
+login_csrf="$(panel_get /login | csrf_from)"
+res="$(panel_post /login "csrf=$login_csrf" "username=admin" "password=$ADMIN_PW")"
+[ "${res%% *}" = 303 ] || fail "admin login after restore" "$res"
+grep -q 'key check\|key_check' <<<"$("${DC[@]}" logs --no-color panel)" && fail "panel logged a key check problem"
+for role in postfix dovecot; do
+	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" 2>&1)" || fail "agent-ping $role after restore" "$out"
+	[ "$out" = 200 ] || fail "$role agent after restore: $out"
+done
+# Dovecot read the restored master password at start: /me reaches ManageSieve.
+res="$(me_login /tmp/mjr ali@ornek.test "$ALI_PW")"
+[ "$res" = "303 https://panel/me" ] || fail "/me login after restore" "$res"
+mepage="$(t curl -sk --max-time 30 -c /tmp/mjr -b /tmp/mjr https://panel/me)" || fail "GET /me after restore"
+if grep -q 'Otomatik yanıt hizmetine şu anda ulaşılamıyor' <<<"$mepage"; then fail "/me: ManageSieve unavailable after restore" "$("${DC[@]}" logs --no-color --tail 20 panel dovecot)"; fi
+# New mail still flows.
+SUBJ20="e2e-step20-$RUN_ID"
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from ali@ornek.test --to veli@ornek.test --header "Subject: $SUBJ20" --body "after restore"
+[ "$SW_RC" -eq 0 ] || fail "submission after restore" "$SW_OUT"
+wait_mail veli@ornek.test "$VELI_PW" "$SUBJ20" 60
+pass "scheduled archive 600 in panel-only mb-backup; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
+
 echo "ALL PASSED"

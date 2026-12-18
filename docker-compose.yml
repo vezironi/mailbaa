@@ -36,6 +36,10 @@
 # sieve, allowed from the panel's address only. Sieve's vacation replies
 # leave through postfix:10025 (never published), which accepts dovecot's
 # fixed address only; rspamd DKIM-signs them (sign_networks).
+# Backups (Plan 3, Task 8): mb-backup is the panel's alone (scheduled
+# archives under /data/backups/scheduled; `mailbaa backup-db` snapshots
+# under /data/backups/staging for scripts/mailbaa backup). The panel refuses
+# to start when secret.key cannot open panel.db's key check.
 name: mailbaa
 
 x-common: &common
@@ -83,6 +87,9 @@ services:
       # mailbaa-agent token (created by the panel, 0600; read-only and
       # root-only in postfix/dovecot).
       - mb-agent:/data/agent
+      # Backups (scheduled archives, snapshots staged for scripts/mailbaa
+      # backup): secret.key and both DBs, so panel-only like mb-panel.
+      - mb-backup:/data/backups
     networks:
       mailbaa:
         ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.250}.20
@@ -193,6 +200,7 @@ networks:
 
 volumes:
   mb-agent:
+  mb-backup:
   mb-db:
   mb-panel:
   mb-dkim:

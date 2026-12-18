@@ -1,0 +1,426 @@
+#!/bin/sh
+# mailbaa host CLI: install, update, backup, restore, status, admin, logs.
+#
+#   scripts/mailbaa [-p PROJECT] [-f FILE]... <command> [args]
+#
+# Runs from the repository directory (where docker-compose.yml lives); the
+# script changes into it itself. -p/--project and -f/--file are passed to
+# docker compose (as COMPOSE_PROJECT_NAME / COMPOSE_FILE; relative -f paths
+# are relative to the repository directory). Without them the usual
+# defaults apply (project "mailbaa" from docker-compose.yml, or the
+# COMPOSE_PROJECT_NAME / COMPOSE_FILE environment).
+#
+# Backup archive (./backups/mailbaa-<UTC time>.tar.gz, mode 0600):
+#   manifest     format, created, source, version, hostname, project, volumes
+#   SHA256SUMS   sha256sum -c list of every other member
+#   db.tar       mail.db + panel.db: consistent snapshots (VACUUM INTO) made
+#                by the running panel, never the live database files
+#   <volume>.tar mb-panel (without the live panel.db*: secret.key), mb-dkim,
+#                mb-certs, mb-agent, mb-vmail; mb-postfix with --with-queue
+# The panel's scheduled backups (/settings/backup) use the same format with
+# fewer volumes; `restore` takes either and leaves volumes not in the
+# archive as they are.
+#
+# Needs: docker with compose v2, tar, gzip, sha256sum (Debian/Ubuntu: all
+# preinstalled). Docker access usually means root or the docker group.
+set -eu
+
+die() {
+	printf 'hata: %s\n' "$*" >&2
+	exit 1
+}
+info() { printf '%s\n' "$*"; }
+
+usage() {
+	cat <<'EOF'
+Kullanım: scripts/mailbaa [-p PROJE] [-f COMPOSE_DOSYASI]... <komut> [argümanlar]
+
+Komutlar:
+  install                      ilk kurulum (install.sh'i çalıştırır)
+  update                       önce yedek, sonra git pull --ff-only ve yeniden derleyip başlatma
+  backup [--with-queue]        tam yedek: ./backups/mailbaa-<zaman>.tar.gz
+  restore <dosya>              yedeği geri yükler (yığını durdurur ve yeniden başlatır)
+  status                       sürüm, konteynerler, panel sağlığı, son yedek
+  admin create <kullanıcı> [--role super|domain] [--domains 1,2]
+                               yönetici oluşturur (şifre sorulur)
+  admin reset-2fa <kullanıcı>  yöneticinin iki adımlı doğrulamasını kaldırır
+  logs [hizmet...] [-f]        konteyner kayıtları (son 200 satır)
+EOF
+}
+
+REPO_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$REPO_DIR"
+# Git Bash (tests on Windows) would rewrite /data/... arguments into Windows paths.
+export MSYS_NO_PATHCONV=1
+
+files=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-p | --project)
+		[ $# -ge 2 ] || die "$1 bir değer ister"
+		COMPOSE_PROJECT_NAME=$2
+		export COMPOSE_PROJECT_NAME
+		shift 2
+		;;
+	-f | --file)
+		[ $# -ge 2 ] || die "$1 bir değer ister"
+		files="${files:+$files:}$2"
+		shift 2
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	--)
+		shift
+		break
+		;;
+	-*) die "bilinmeyen seçenek: $1" ;;
+	*) break ;;
+	esac
+done
+if [ -n "$files" ]; then
+	COMPOSE_FILE=$files
+	COMPOSE_PATH_SEPARATOR=:
+	export COMPOSE_FILE COMPOSE_PATH_SEPARATOR
+fi
+
+dc() { docker compose "$@"; }
+
+PROJECT=""
+HELPER_IMAGE=""
+# setup_project finds the compose project name (volumes are <project>_<name>)
+# and the image used for throwaway helper containers (the panel image: it
+# has GNU tar, so nothing is pulled).
+setup_project() {
+	command -v docker >/dev/null 2>&1 || die "docker bulunamadı"
+	cfg=$(dc config 2>/dev/null) || die "docker compose config çalışmadı (.env ve compose dosyalarını kontrol edin)"
+	PROJECT=$(printf '%s\n' "$cfg" | sed -n 's/^name: *//p' | head -n 1 | tr -d "\"'\r")
+	[ -n "$PROJECT" ] || die "compose proje adı bulunamadı"
+	HELPER_IMAGE=$(dc config --images 2>/dev/null | tr -d '\r' | grep '/panel:' | head -n 1 || true)
+	[ -n "$HELPER_IMAGE" ] || HELPER_IMAGE=mailbaa/panel:dev
+}
+
+vol() { printf '%s_%s' "$PROJECT" "$1"; }
+
+# hrun runs a throwaway helper container: hrun [docker run options] -c 'script'
+# (the options must end with the image, which setup_project chose).
+hrun() { docker run --rm -i --network none --entrypoint sh "$@"; }
+
+ensure_helper_image() {
+	docker image inspect "$HELPER_IMAGE" >/dev/null 2>&1 || dc build panel || die "panel imajı derlenemedi"
+}
+
+version() { git describe --tags --always --dirty 2>/dev/null || printf 'unknown'; }
+
+panel_running() { [ -n "$(dc ps --status running -q panel 2>/dev/null)" ]; }
+
+# wait_healthy SECONDS: waits until the panel answers (key check passed,
+# migrations applied, listening).
+wait_healthy() {
+	i=0
+	while [ "$i" -lt "$1" ]; do
+		if dc exec -T panel mailbaa health >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 2
+		i=$((i + 2))
+	done
+	dc logs --no-color --tail 30 panel >&2 || true
+	die "panel $1 saniye içinde hazır olmadı (kayıtlar yukarıda)"
+}
+
+# read_secret PROMPT: reads a line without echo when stdin is a terminal.
+read_secret() {
+	printf '%s' "$1" >&2
+	if [ -t 0 ]; then
+		stty -echo
+		IFS= read -r REPLY || REPLY=""
+		stty echo
+		printf '\n' >&2
+	else
+		IFS= read -r REPLY || REPLY=""
+	fi
+}
+
+WORK=""
+cleanup() {
+	if [ -n "$WORK" ]; then
+		rm -rf "$WORK"
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+BACKUP_FILE=""
+cmd_backup() {
+	with_queue=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--with-queue) with_queue=1 ;;
+		*) die "backup: bilinmeyen argüman: $1" ;;
+		esac
+		shift
+	done
+	setup_project
+	vols="mb-panel mb-dkim mb-certs mb-agent mb-vmail"
+	[ "$with_queue" = 1 ] && vols="$vols mb-postfix"
+	for v in mb-db mb-backup $vols; do
+		docker volume inspect "$(vol "$v")" >/dev/null 2>&1 || die "volume $(vol "$v") yok (yığın hiç başlatılmadı mı?)"
+	done
+	ensure_helper_image
+
+	umask 077
+	mkdir -p backups
+	chmod 700 backups
+	ts=$(date -u +%Y%m%dT%H%M%SZ)
+	WORK="backups/.tmp-$ts"
+	rm -rf "$WORK"
+	mkdir "$WORK"
+
+	info "Veritabanı anlık görüntüleri alınıyor..."
+	if panel_running; then
+		out=$(dc exec -T panel mailbaa backup-db -out /data/backups/staging) || die "backup-db başarısız: $out"
+	else
+		out=$(dc run --rm --no-deps -T panel backup-db -out /data/backups/staging) || die "backup-db başarısız: $out"
+	fi
+	host=$(printf '%s\n' "$out" | tr -d '\r' | sed -n 's/^hostname=//p' | head -n 1)
+	hrun -v "$(vol mb-backup):/b" "$HELPER_IMAGE" -c \
+		'cd /b/staging && tar -cf - mail.db panel.db && rm -f mail.db panel.db' >"$WORK/db.tar" </dev/null ||
+		die "anlık görüntüler okunamadı"
+
+	for v in $vols; do
+		info "Arşivleniyor: $v"
+		if [ "$v" = mb-panel ]; then
+			# The live panel DB is never copied: db.tar has its snapshot.
+			script='tar -C /src --numeric-owner --exclude=./panel.db --exclude=./panel.db-wal --exclude=./panel.db-shm -cf - .'
+		else
+			script='tar -C /src --numeric-owner -cf - .'
+		fi
+		hrun -v "$(vol "$v"):/src:ro" "$HELPER_IMAGE" -c "$script" >"$WORK/$v.tar" </dev/null ||
+			die "$v arşivlenemedi"
+	done
+	if [ "$with_queue" = 1 ]; then
+		info "Not: posta kuyruğu (mb-postfix) çalışırken kopyalandı; o anda işlenen iletiler eksik olabilir."
+	fi
+
+	{
+		printf 'format=1\n'
+		printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+		printf 'source=host\n'
+		printf 'version=%s\n' "$(version)"
+		printf 'hostname=%s\n' "$host"
+		printf 'project=%s\n' "$PROJECT"
+		printf 'volumes=db %s\n' "$vols"
+		printf 'with_queue=%s\n' "$with_queue"
+	} >"$WORK/manifest"
+	members="manifest db.tar"
+	for v in $vols; do members="$members $v.tar"; done
+	# shellcheck disable=SC2086 # member names have no spaces
+	(cd "$WORK" && sha256sum $members >SHA256SUMS)
+
+	BACKUP_FILE="backups/mailbaa-$ts.tar.gz"
+	# shellcheck disable=SC2086
+	tar -C "$WORK" -czf "$BACKUP_FILE.part" SHA256SUMS $members
+	chmod 600 "$BACKUP_FILE.part"
+	mv "$BACKUP_FILE.part" "$BACKUP_FILE"
+	rm -rf "$WORK"
+	WORK=""
+	info "Yedek hazır: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
+	info "Bu dosya secret.key ve tüm postaları içerir: sunucu dışında güvenli bir yere kopyalayın."
+}
+
+# manifest_get KEY: value from $WORK/manifest.
+manifest_get() { sed -n "s/^$1=//p" "$WORK/manifest" | head -n 1; }
+
+cmd_restore() {
+	[ $# -eq 1 ] || die "kullanım: scripts/mailbaa restore <yedek.tar.gz>"
+	file=$1
+	[ -f "$file" ] || die "dosya yok: $file"
+	setup_project
+
+	# Only the known member names, nothing else (no paths, no links).
+	members=$(tar -tzf "$file") || die "arşiv okunamadı: $file"
+	for m in $members; do
+		case "$m" in
+		manifest | SHA256SUMS | db.tar | mb-panel.tar | mb-dkim.tar | mb-certs.tar | mb-agent.tar | mb-vmail.tar | mb-postfix.tar) ;;
+		*) die "arşivde beklenmeyen üye: $m" ;;
+		esac
+	done
+
+	umask 077
+	mkdir -p backups
+	WORK="backups/.restore-$$"
+	rm -rf "$WORK"
+	mkdir "$WORK"
+	tar -xzf "$file" -C "$WORK"
+	[ -f "$WORK/manifest" ] && [ -f "$WORK/SHA256SUMS" ] || die "manifest veya SHA256SUMS eksik"
+	(cd "$WORK" && sha256sum -c --quiet SHA256SUMS) || die "sağlama toplamları tutmuyor: arşiv bozuk"
+	[ "$(manifest_get format)" = 1 ] || die "desteklenmeyen yedek biçimi: $(manifest_get format)"
+	host=$(manifest_get hostname)
+	vols=$(manifest_get volumes)
+	for v in $vols; do
+		case "$v" in
+		db | mb-panel | mb-dkim | mb-certs | mb-agent | mb-vmail | mb-postfix) ;;
+		*) die "manifest'te bilinmeyen volume: $v" ;;
+		esac
+		# "<hex>  name", or "<hex> *name" (binary mode, e.g. Git Bash)
+		grep -Eq "^[0-9a-f]{64} [ *]$v\.tar\$" "$WORK/SHA256SUMS" || die "$v.tar sağlama listesinde yok"
+	done
+	case " $vols " in
+	*" db "*) ;;
+	*) die "yedekte veritabanı yok" ;;
+	esac
+
+	info "Yedek: $file"
+	info "  oluşturulma: $(manifest_get created)  kaynak: $(manifest_get source)  sürüm: $(manifest_get version)"
+	info "  sunucu adı:  ${host:-?}"
+	info "  içerik:      $vols"
+	info "Geri yükleme proje \"$PROJECT\" için yığını durdurur ve bu volume'ların içeriğini SİLİP yedektekiyle değiştirir."
+	confirm=${host:-geri-yukle}
+	printf 'Onaylamak için "%s" yazın: ' "$confirm"
+	IFS= read -r answer || answer=""
+	answer=$(printf '%s' "$answer" | tr -d '\r')
+	[ "$answer" = "$confirm" ] || die "iptal edildi"
+
+	ensure_helper_image
+	info "Yığın durduruluyor..."
+	dc down
+	# Recreates the containers and any missing volume (with compose labels)
+	# without starting anything.
+	dc up --no-start
+
+	for v in $vols; do
+		[ "$v" = db ] && continue
+		info "Geri yükleniyor: $v"
+		hrun -v "$(vol "$v"):/dst" "$HELPER_IMAGE" -c \
+			'find /dst -mindepth 1 -delete && tar -C /dst --numeric-owner -xpf -' <"$WORK/$v.tar" ||
+			die "$v geri yüklenemedi"
+	done
+	info "Geri yükleniyor: veritabanları"
+	# The snapshots replace the live DBs; stale -wal/-shm files go with them.
+	# Owners and modes as the panel entrypoint sets them (it fixes them again
+	# at start).
+	# shellcheck disable=SC2016 # expands inside the helper container
+	hrun -v "$(vol mb-db):/db" -v "$(vol mb-panel):/panel" "$HELPER_IMAGE" -c '
+		set -e
+		t=$(mktemp -d)
+		tar -C "$t" -xf -
+		test -s "$t/mail.db" && test -s "$t/panel.db"
+		find /db -mindepth 1 -delete
+		mv "$t/mail.db" /db/mailbaa.db
+		chown 5002:5001 /db/mailbaa.db
+		chmod 0660 /db/mailbaa.db
+		rm -f /panel/panel.db /panel/panel.db-wal /panel/panel.db-shm
+		mv "$t/panel.db" /panel/panel.db
+		chown 5002:5002 /panel/panel.db
+		chmod 0600 /panel/panel.db' <"$WORK/db.tar" || die "veritabanları geri yüklenemedi"
+
+	rm -rf "$WORK"
+	WORK=""
+	# Every service starts fresh (Dovecot reads the master password and the
+	# auth policy token only at start).
+	info "Yığın başlatılıyor..."
+	dc up -d
+	wait_healthy 180
+	info "Geri yükleme tamam; panel çalışıyor."
+}
+
+cmd_update() {
+	[ $# -eq 0 ] || die "update argüman almaz"
+	if [ -d .git ]; then
+		[ -z "$(git status --porcelain --untracked-files=no)" ] ||
+			die "çalışma ağacında kaydedilmemiş değişiklik var; önce bunları kaydedin ya da geri alın (git status)"
+	fi
+	info "Güncellemeden önce yedek alınıyor..."
+	cmd_backup
+	if [ -d .git ]; then
+		git pull --ff-only || die "git pull --ff-only başarısız (yerel commit'ler mi var?)"
+	else
+		dc pull
+	fi
+	dc up -d --build
+	wait_healthy 180
+	info "Güncellendi. Sürüm: $(version)"
+}
+
+cmd_status() {
+	setup_project
+	info "Sürüm:  $(version)"
+	info "Proje:  $PROJECT"
+	dc ps
+	if panel_running && dc exec -T panel mailbaa health >/dev/null 2>&1; then
+		info "Panel:  çalışıyor"
+	else
+		info "Panel:  yanıt vermiyor"
+	fi
+	last=$(find backups -maxdepth 1 -name 'mailbaa-*.tar.gz' 2>/dev/null | sort | tail -n 1)
+	info "Son yedek: ${last:-yok}"
+	df -h . | tail -n 1 | awk '{print "Disk:   " $4 " boş (" $5 " dolu)"}'
+}
+
+cmd_admin() {
+	[ $# -ge 2 ] || die "kullanım: scripts/mailbaa admin create|reset-2fa <kullanıcı>"
+	sub=$1
+	user=$2
+	shift 2
+	case "$sub" in
+	create)
+		role=super
+		domains=""
+		while [ $# -gt 0 ]; do
+			case "$1" in
+			--role)
+				[ $# -ge 2 ] || die "--role bir değer ister"
+				role=$2
+				shift 2
+				;;
+			--domains)
+				[ $# -ge 2 ] || die "--domains bir değer ister"
+				domains=$2
+				shift 2
+				;;
+			*) die "admin create: bilinmeyen argüman: $1" ;;
+			esac
+		done
+		read_secret "Şifre: "
+		pw=$REPLY
+		if [ -t 0 ]; then
+			read_secret "Şifre (tekrar): "
+			[ "$pw" = "$REPLY" ] || die "şifreler aynı değil"
+		fi
+		[ -n "$pw" ] || die "şifre boş olamaz"
+		set -- -username "$user" -password-stdin -role "$role"
+		[ -n "$domains" ] && set -- "$@" -domains "$domains"
+		printf '%s\n' "$pw" | dc exec -T panel mailbaa admin create "$@"
+		;;
+	reset-2fa)
+		[ $# -eq 0 ] || die "admin reset-2fa: fazla argüman"
+		dc exec -T panel mailbaa admin reset-2fa -username "$user"
+		;;
+	*) die "bilinmeyen admin komutu: $sub" ;;
+	esac
+}
+
+cmd_logs() { dc logs --no-color --tail 200 "$@"; }
+
+[ $# -ge 1 ] || {
+	usage
+	exit 2
+}
+cmd=$1
+shift
+case "$cmd" in
+install) exec sh ./install.sh "$@" ;;
+update) cmd_update "$@" ;;
+backup) cmd_backup "$@" ;;
+restore) cmd_restore "$@" ;;
+status) cmd_status "$@" ;;
+admin) cmd_admin "$@" ;;
+logs) cmd_logs "$@" ;;
+help) usage ;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac

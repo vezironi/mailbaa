@@ -75,6 +75,8 @@ type Config struct {
 	// Sieve opens ManageSieve sessions for the self-service vacation
 	// auto-reply (/me); nil shows it as unavailable.
 	Sieve SieveOpener
+	// Backup configures the scheduled local backups (handlers_backup.go).
+	Backup BackupConfig
 }
 
 // Server is the panel HTTP handler.
@@ -96,6 +98,7 @@ type Server struct {
 	// domain check after it (tests raise it to force the skip).
 	checkMinBudget time.Duration
 	logMu          sync.Mutex
+	backupMu       sync.Mutex // one backup archive at a time
 }
 
 // New builds the panel handler. It panics if the embedded templates are
@@ -234,6 +237,10 @@ func (s *Server) routes() {
 	// Smarthost relay (handlers_relay.go).
 	s.app.HandleFunc("GET /settings/relay", s.handleRelay)
 	s.app.HandleFunc("POST /settings/relay", s.handleRelaySave)
+	// Scheduled local backups (handlers_backup.go).
+	s.app.HandleFunc("GET /settings/backup", s.handleBackup)
+	s.app.HandleFunc("POST /settings/backup", s.handleBackupSave)
+	s.app.HandleFunc("POST /settings/backup/run", s.handleBackupRun)
 
 	// Mail queue, logs and resources, super admins only (handlers_ops.go).
 	s.app.HandleFunc("GET /queue", s.handleQueue)
@@ -260,7 +267,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func mustParseTemplates() map[string]*template.Template {
-	funcs := template.FuncMap{"t": i18n.T, "mib": mib, "uaddr": uaddr}
+	funcs := template.FuncMap{"t": i18n.T, "mib": mib, "uaddr": uaddr,
+		"kib": func(b int64) int64 { return (b + 1023) >> 10 }}
 	pages, err := fs.Glob(templateFS, "templates/*.html")
 	if err != nil {
 		panic(err)

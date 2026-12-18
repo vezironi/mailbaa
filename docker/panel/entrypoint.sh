@@ -44,11 +44,19 @@ chown 5002:5002 /data/agent
 chmod 2700 /data/agent
 find /data/agent -type f -exec chown 5002:5002 {} + -exec chmod 0600 {} +
 
+# Backups (mb-backup, mounted by no other service): DB snapshots staged for
+# the host backup (scripts/mailbaa backup) and the scheduled archives. They
+# hold secret.key and both DBs: panel user only.
+mkdir -p /data/backups
+chown -R 5002:5002 /data/backups
+chmod 0700 /data/backups
+
 if [ "$#" -gt 0 ]; then
 	exec /usr/local/bin/mailbaa "$@"
 fi
 
 set -- serve -db "$DB" -panel-db "$PANEL_DB" -dkim-dir /data/dkim -certs-dir /data/certs -agent-token /data/agent/token \
+	-backup-dir /data/backups \
 	-http :80 -https :443 -hostname "$MAILBAA_HOSTNAME" -acme="$MAILBAA_ACME"
 [ -n "$MAILBAA_ACME_EMAIL" ] && set -- "$@" -acme-email "$MAILBAA_ACME_EMAIL"
 exec /usr/local/bin/mailbaa "$@"
