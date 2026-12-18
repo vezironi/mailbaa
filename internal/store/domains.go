@@ -106,6 +106,13 @@ func (s *Store) CreateDomain(d Domain) (Domain, error) {
 	if d.DefaultQuota == 0 {
 		d.DefaultQuota = 1073741824
 	}
+	var n int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM domain_aliases WHERE alias_name=?`, ascii).Scan(&n); err != nil {
+		return Domain{}, err
+	}
+	if n > 0 {
+		return Domain{}, ErrExists
+	}
 	res, err := s.DB.Exec(`INSERT INTO domains(name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour)
 		VALUES(?,?,?,?,?,?,?)`, ascii, b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota,
 		d.MaxMailboxQuota, d.DefaultQuota, d.SendLimitPerHour)

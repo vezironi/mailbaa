@@ -221,14 +221,24 @@ func (s *Store) SetMailboxPassword(id int64, password string) error {
 	return nil
 }
 
-// DeleteMailbox removes the DB record only; the Maildir stays on disk.
+// DeleteMailbox removes the DB record and its forwarding alias, if any; the
+// Maildir stays on disk.
 func (s *Store) DeleteMailbox(id int64) error {
-	res, err := s.DB.Exec(`DELETE FROM mailboxes WHERE id=?`, id)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM aliases WHERE source = (SELECT m.local_part || '@' || d.name
+		FROM mailboxes m JOIN domains d ON d.id = m.domain_id WHERE m.id=?)`, id); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`DELETE FROM mailboxes WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
