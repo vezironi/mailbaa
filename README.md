@@ -1,110 +1,111 @@
 # mailbaa
 
-Kendi sunucunuzda çalışan, hafif bir e-posta sunucusu: yönetim paneli +
-Postfix + Dovecot + Rspamd, hepsi Docker Compose ile.
+A lightweight mail server you run on your own machine: an admin panel +
+Postfix + Dovecot + Rspamd, all with Docker Compose.
 
-*English: a lightweight self-hosted mail server (Go panel + Postfix/Dovecot/Rspamd) run with Docker Compose.*
+The panel's interface is in Turkish. This document gives button and page names
+as they appear on screen, with the English meaning in parentheses.
 
-## Gerekenler
+## Requirements
 
-- Bir Linux VPS (sanal sunucu); `install.sh` Debian ve Ubuntu içindir
-- Docker ve Docker Compose v2 (yoksa `install.sh` onayınızla kurar)
-- 25 numaralı portun açık olması (bazı sağlayıcılar varsayılan olarak kapatır; destekten açtırın)
-- Sunucu adı için bir DNS A kaydı, örneğin `mail.example.com` → sunucunun IP adresi
-- En az 1 GB RAM. İmajlar sunucuda derlenir; 1 GB RAM'li bir VPS'te ilk derleme
-  için **swap** gerekir (ör. 2 GB). `install.sh` RAM 1,5 GB'tan azsa ve swap
-  yoksa uyarır ve swap açma komutlarını gösterir. İmajlar bellek yetsin diye
-  tek tek derlenir (`install.sh` ve `scripts/mailbaa update`).
+- A Linux VPS (virtual server); `install.sh` is for Debian and Ubuntu
+- Docker and Docker Compose v2 (if missing, `install.sh` installs them with your consent)
+- Port 25 open (some providers block it by default; ask their support to open it)
+- A DNS A record for the server name, for example `mail.example.com` → the server's IP address
+- At least 1 GB of RAM. Images are built on the server; on a VPS with 1 GB of RAM
+  the first build needs **swap** (e.g. 2 GB). If RAM is below 1.5 GB and there is
+  no swap, `install.sh` warns you and shows the commands to enable it. Images are
+  built one at a time so that memory suffices (`install.sh` and
+  `scripts/mailbaa update`).
 
-## Hızlı başlangıç
+## Quick start
 
-Debian ya da Ubuntu bir sunucuda, depoyu klonladıktan sonra proje klasöründe:
+On a Debian or Ubuntu server, in the project folder after cloning the repository:
 
 ```sh
 sudo sh install.sh
 ```
 
-Kurulum betiği:
+The install script:
 
-- Docker yoksa Docker'ın resmi kurulum komutunu (`curl -fsSL https://get.docker.com | sh`)
-  gösterir ve **onayınızı alarak** çalıştırır;
-- sunucu adını, Let's Encrypt e-postasını ve genel IP adresini sorar (IP,
-  sunucunun varsayılan rotasından tahmin edilir) ve `.env` dosyasını yazar
-  (izinler `0600`). Betik tekrar çalıştırılırsa mevcut `.env` korunur;
-- 25, 80 ve 443 numaralı portların boş olduğunu ve dışarıya port 25 ile
-  bağlanılabildiğini kontrol eder (giden 25 kapalıysa yalnızca uyarır); 80 ya
-  da 443 başka bir web sunucusundaysa [proxy modunu](#proxy-modu-nginx-arkasında)
-  önerir;
-- imajları tek tek derleyip (`docker compose build <hizmet>`) yığını
-  `docker compose up -d` ile başlatır, panelin hazır olmasını
-  bekler, ilk süper yöneticiyi oluşturur (şifre ekranda görünmez) ve panelin
-  adresini yazar.
+- if Docker is missing, shows Docker's official install command
+  (`curl -fsSL https://get.docker.com | sh`) and runs it **with your consent**;
+- asks for the server name, the Let's Encrypt email and the public IP address (the
+  IP is guessed from the server's default route) and writes the `.env` file
+  (permissions `0600`). If the script is run again, the existing `.env` is kept;
+- checks that ports 25, 80 and 443 are free and that outbound connections on port 25
+  work (if outbound 25 is blocked it only warns); if 80 or 443 is used by another
+  web server, it suggests [proxy mode](#proxy-mode-behind-nginx);
+- builds the images one at a time (`docker compose build <service>`), starts the
+  stack with `docker compose up -d`, waits for the panel to become ready, creates
+  the first super admin (the password is not shown on screen) and prints the
+  panel's address.
 
-Ardından:
+Then:
 
-1. Tarayıcıda `https://mail.example.com` adresini açın ve `admin` kullanıcısıyla giriş yapın.
-2. **Ayarlar** sayfasında sunucunun genel IP adresini kontrol edin ve sunucu adının
-   A/AAAA kayıtlarını ekleyin (aşağıda: [Sunucu adının DNS kayıtları](#sunucu-adının-dns-kayıtları-aaaaa)).
-3. Panelden bir domain ekleyin ve domain sayfasındaki **DNS sihirbazı** ile kayıtlarını
-   oluşturun (Cloudflare ile otomatik ya da elle).
-4. VPS sağlayıcınızın panelinden sunucu IP'si için PTR (ters DNS) kaydını `mail.example.com` olarak ayarlayın.
-   PTR olmadan gönderdiğiniz mailler çoğu zaman spam'e düşer.
-5. Domain sayfasındaki **Kontrol et** ile DNS'in doğru olduğunu doğrulayın.
+1. Open `https://mail.example.com` in your browser and log in as the `admin` user.
+2. On the **Ayarlar** (Settings) page, check the server's public IP address and add the
+   A/AAAA records for the server name (see [DNS records for the server name](#dns-records-for-the-server-name-aaaaa) below).
+3. Add a domain in the panel and create its records with the **DNS sihirbazı** (DNS wizard)
+   on the domain page (automatically with Cloudflare, or by hand).
+4. In your VPS provider's control panel, set the PTR (reverse DNS) record for the server IP to `mail.example.com`.
+   Without a PTR, the mail you send will often land in spam.
+5. Confirm that DNS is correct with **Kontrol et** (Check) on the domain page.
 
-Sertifika Let's Encrypt'ten otomatik alınır; alınana kadar geçici, kendinden
-imzalı bir sertifika kullanılır. Bunun için 80 ve 443 numaralı portlar
-internetten erişilebilir olmalı. Sunucuda bu portları kullanan bir web sunucusu
-zaten varsa: [Proxy modu](#proxy-modu-nginx-arkasında).
+The certificate is obtained automatically from Let's Encrypt; until then a
+temporary self-signed certificate is used. For this, ports 80 and 443 must be
+reachable from the internet. If a web server on the machine already uses these
+ports, see [Proxy mode](#proxy-mode-behind-nginx).
 
-### Elle kurulum
+### Manual installation
 
-`install.sh` kullanmadan: proje klasöründe bir `.env` dosyası oluşturun
-(Docker Compose bunu kendiliğinden okur; değişkenlerin hepsi
-[Ortam değişkenleri](#ortam-değişkenleri) tablosunda):
+Without `install.sh`: create a `.env` file in the project folder (Docker Compose
+reads it by itself; all variables are in the
+[Environment variables](#environment-variables) table):
 
 ```sh
 MAILBAA_HOSTNAME=mail.example.com
 MAILBAA_PUBLIC_IP=203.0.113.10
-MAILBAA_ACME_EMAIL=siz@example.com
+MAILBAA_ACME_EMAIL=you@example.com
 ```
 
-Sonra yığını başlatın ve ilk süper yöneticiyi oluşturun (`PASSWORD` yerine
-kendi şifrenizi yazın):
+Then start the stack and create the first super admin (replace `PASSWORD` with
+your own password):
 
 ```sh
 docker compose up -d --build
 printf '%s\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super
 ```
 
-Henüz hiç yönetici yoksa panel, açılışta bu komutu loglarına da yazar
-(`docker compose logs panel`).
+If there is no admin yet, the panel also writes this command to its logs at
+startup (`docker compose logs panel`).
 
-## Sunucu komutu: `scripts/mailbaa`
+## Server command: `scripts/mailbaa`
 
-Kurulumdan sonraki işler için proje klasöründeki `scripts/mailbaa` betiği
-(Docker'a erişebilen bir kullanıcıyla, genelde `sudo` ile):
+For tasks after installation, use the `scripts/mailbaa` script in the project
+folder (as a user with access to Docker, usually with `sudo`):
 
-| Komut | Ne yapar |
+| Command | What it does |
 |---|---|
-| `scripts/mailbaa install` | `install.sh`'i çalıştırır. |
-| `scripts/mailbaa update` | Önce tam yedek alır (`./backups`'ta en yeni 3 yedek kalır, eskileri silinir), sonra `git pull --ff-only`, imajları tek tek derler ve `docker compose up -d`; veritabanı geçişleri panel açılırken uygulanır. Çalışma ağacında kaydedilmemiş değişiklik varsa durur. Sonunda sürümü (`git describe`) yazar. |
-| `scripts/mailbaa backup [--with-queue] [--keep N]` | Tam yedek (aşağıda). `--keep N`: yedek başarılı olunca `./backups`'ta en yeni N arşiv kalır. |
-| `scripts/mailbaa restore <dosya>` | Yedeği geri yükler (aşağıda). |
-| `scripts/mailbaa status` | Sürüm, konteynerler, panelin durumu, son yedek, boş disk. |
-| `scripts/mailbaa admin create <kullanıcı> [--role super\|domain] [--domains 1,2]` | Yönetici oluşturur; şifreyi iki kez sorar. |
-| `scripts/mailbaa admin reset-2fa <kullanıcı>` | Yöneticinin 2FA'sını kaldırır (aşağıda: [2FA kurtarma](#2fa-kurtarma)). |
-| `scripts/mailbaa logs [hizmet...] [-f]` | Konteyner kayıtları (son 200 satır). |
+| `scripts/mailbaa install` | Runs `install.sh`. |
+| `scripts/mailbaa update` | First takes a full backup (the newest 3 backups stay in `./backups`, older ones are deleted), then runs `git pull --ff-only`, builds the images one at a time and runs `docker compose up -d`; database migrations are applied when the panel starts. Stops if the working tree has uncommitted changes. Prints the version (`git describe`) at the end. |
+| `scripts/mailbaa backup [--with-queue] [--keep N]` | Full backup (below). `--keep N`: once the backup succeeds, the newest N archives stay in `./backups`. |
+| `scripts/mailbaa restore <file>` | Restores a backup (below). |
+| `scripts/mailbaa status` | Version, containers, panel status, last backup, free disk space. |
+| `scripts/mailbaa admin create <user> [--role super\|domain] [--domains 1,2]` | Creates an admin; asks for the password twice. |
+| `scripts/mailbaa admin reset-2fa <user>` | Removes an admin's 2FA (below: [2FA recovery](#2fa-recovery)). |
+| `scripts/mailbaa logs [service...] [-f]` | Container logs (last 200 lines). |
 
-`-p PROJE` ve `-f COMPOSE_DOSYASI` seçenekleri (komuttan önce) `docker compose`'a
-aktarılır; göreli `-f` yolları proje klasörüne görelidir.
+The `-p PROJECT` and `-f COMPOSE_FILE` options (before the command) are passed on
+to `docker compose`; relative `-f` paths are relative to the project folder.
 
-### Plan 2'den yükseltme
+### Upgrading from Plan 2
 
-`scripts/mailbaa` ve tam yedek Plan 3 ile geldi. Daha eski (Plan 2) bir
-kurulumda çalışan panelde `backup-db`/`health` komutları, `mb-backup` ve
-`mb-agent` volume'ları yoktur; `scripts/mailbaa update`/`backup` bunu görür ve
-yedek almaya çalışmadan ilk yükseltme yolunu yazar. İlk yükseltme bir kez
-elle yapılır:
+`scripts/mailbaa` and full backups arrived with Plan 3. In an older (Plan 2)
+installation, the running panel has no `backup-db`/`health` commands and there are
+no `mb-backup` and `mb-agent` volumes; `scripts/mailbaa update`/`backup` detects
+this and prints the first-upgrade steps without attempting a backup. The first
+upgrade is done by hand, once:
 
 ```sh
 git pull --ff-only
@@ -112,334 +113,340 @@ docker compose up -d --build
 scripts/mailbaa backup
 ```
 
-Sonraki güncellemeler için `scripts/mailbaa update` yeterlidir. `restore`,
-yardımcı olarak kullandığı panel imajında `integrity-check` komutu yoksa
-(eski imaj) imajı bu klasörden yeniden derler; bu durum "veritabanı bozuk"
-diye raporlanmaz.
+For later updates, `scripts/mailbaa update` is enough. If the panel image that
+`restore` uses as a helper has no `integrity-check` command (an old image),
+`restore` rebuilds the image from this folder; this is not reported as "the
+database is corrupt".
 
-## Sunucu adının DNS kayıtları (A/AAAA)
+## DNS records for the server name (A/AAAA)
 
-Sunucu adı (`MAILBAA_HOSTNAME`) sunucunun genel IP adresine yönlenmelidir.
+The server name (`MAILBAA_HOSTNAME`) must point to the server's public IP address.
 
-- Genel IP'yi `MAILBAA_PUBLIC_IP` ile verin (IPv4 ve varsa IPv6, virgül ya da
-  boşlukla ayrılmış) **ya da** panelde **Ayarlar** sayfasında girip kaydedin.
-  Ayarlar'da kaydedilen değer, ortam değişkeninin önüne geçer.
-- Aynı sayfadaki **Sunucu adının DNS kayıtları (A/AAAA)** bölümü bu kayıtları
-  Cloudflare'e ekleyebilir (önizle → uygula) ya da elle girmeniz için gösterir.
+- Provide the public IP with `MAILBAA_PUBLIC_IP` (IPv4 and, if available, IPv6,
+  separated by a comma or space) **or** enter and save it on the **Ayarlar**
+  (Settings) page in the panel. The value saved in Settings takes precedence over
+  the environment variable.
+- The **Sunucu adının DNS kayıtları (A/AAAA)** (DNS records for the server name)
+  section on the same page can add these records to Cloudflare (preview → apply) or
+  show them for you to enter by hand.
 
-## Cloudflare API token'ı
+## Cloudflare API token
 
-Domainleriniz Cloudflare'deyse panel DNS kayıtlarını sizin yerinize ekleyebilir.
+If your domains are on Cloudflare, the panel can add the DNS records for you.
 
-1. Cloudflare panelinde **My Profile → API Tokens → Create Token** adımlarını izleyin.
-2. **Edit zone DNS** şablonunu seçin.
-3. **Zone Resources** kısmında yalnızca gereken zone'ları (domainleri) seçin.
-4. Oluşan token'ı kopyalayın ve panelde üst menüdeki **Cloudflare** sayfasından
-   ekleyin (**Doğrula ve kaydet**).
+1. In the Cloudflare dashboard, go to **My Profile → API Tokens → Create Token**.
+2. Choose the **Edit zone DNS** template.
+3. Under **Zone Resources**, select only the zones (domains) you need.
+4. Copy the generated token and add it on the **Cloudflare** page in the panel's top
+   menu (**Doğrula ve kaydet**, Verify and save).
 
-Token şifrelenerek saklanır ve bir daha gösterilmez; yalnızca son 4 karakteri
-görünür. Her yönetici yalnızca kendi eklediği token'ları kullanabilir.
+The token is stored encrypted and is never shown again; only its last 4 characters
+are visible. Each admin can use only the tokens they added themselves.
 
-## Domainin DNS sihirbazı
+## The DNS wizard for a domain
 
-Domain sayfasındaki **DNS sihirbazı** şu kayıtları hazırlar: MX, SPF, DKIM,
-DMARC, `autoconfig`/`autodiscover` CNAME'leri ve SRV kayıtları (domain takma
-adları için de aynısı).
+The **DNS sihirbazı** (DNS wizard) on the domain page prepares these records: MX,
+SPF, DKIM, DMARC, the `autoconfig`/`autodiscover` CNAMEs and the SRV records (the
+same for domain aliases).
 
-1. **1. Yol: Cloudflare ile otomatik**: bir token seçip **Önizle**'ye basın.
-   Önizleme her kayıt için ne olacağını gösterir: *Eklenecek*, *Güncellenecek*,
-   *Zaten doğru* ya da *Çakışma*.
-2. *Güncellenecek* satırların yanında bir onay kutusu vardır; mevcut kaydınızın
-   değişmesini istemiyorsanız kutuyu kaldırın.
-3. Çakışmalarda (örneğin başka bir MX ya da farklı bir SPF kaydı) ne yapılacağını
-   siz seçersiniz. Varsayılan **Dokunma**'dır.
-4. **Uygula**'ya basın. Hiçbir kayıt silinmez; siz seçmedikçe yabancı bir kayda dokunulmaz.
-   Uygulamadan sonra DNS kontrolü kendiliğinden çalışır.
+1. **1. Yol: Cloudflare ile otomatik** (Option 1: automatic with Cloudflare): choose
+   a token and press **Önizle** (Preview). The preview shows what will happen to each
+   record: *Eklenecek* (will be added), *Güncellenecek* (will be updated),
+   *Zaten doğru* (already correct) or *Çakışma* (conflict).
+2. Rows marked *Güncellenecek* have a checkbox; clear it if you do not want your
+   existing record to be changed.
+3. For conflicts (for example another MX or a different SPF record), you choose what
+   to do. The default is **Dokunma** (Leave alone).
+4. Press **Uygula** (Apply). No record is deleted; records that are not ours are left
+   alone unless you choose otherwise. The DNS check runs by itself after applying.
 
-**2. Yol: Elle**: Cloudflare kullanmıyorsanız aynı sayfa kayıtları zone dosyası
-biçiminde gösterir; bunları DNS sağlayıcınızda oluşturun. Domain sayfasındaki
-DNS tablosu da aynı kayıtları listeler.
+**2. Yol: Elle** (Option 2: by hand): if you do not use Cloudflare, the same page
+shows the records in zone file format; create them at your DNS provider. The DNS
+table on the domain page lists the same records.
 
-## DNS kontrolü
+## DNS check
 
-Domain sayfasındaki **Kontrol et** düğmesi, kayıtları internetten sorgulayarak
-bu sunucuya göre doğru olup olmadığını kontrol eder. Sonuç domain listesinde
-de rozet olarak görünür. Genel IP girilmemişse önce Ayarlar'da kaydedin.
+The **Kontrol et** (Check) button on the domain page queries the records over the
+internet and checks whether they are correct for this server. The result also
+appears as a badge in the domain list. If no public IP has been entered, save it in
+Settings first.
 
-## E-posta istemcilerinin otomatik ayarı
+## Automatic setup of mail clients
 
-- **Thunderbird** `autoconfig.<domain>` adresinden, **Outlook** `autodiscover.<domain>`
-  ve `_autodiscover._tcp.<domain>` SRV kaydı üzerinden kendini ayarlar.
-- **iPhone, iPad ve Mac** için domain sayfasında her posta kutusunun satırında
-  **Apple profili** bağlantısı vardır. Profil şifre içermez; kurulumda sorulur.
+- **Thunderbird** configures itself through `autoconfig.<domain>`, and **Outlook**
+  through `autodiscover.<domain>` and the `_autodiscover._tcp.<domain>` SRV record.
+- For **iPhone, iPad and Mac**, each mailbox row on the domain page has an
+  **Apple profili** (Apple profile) link. The profile contains no password; it is
+  asked for during installation.
 
-Bunun çalışması için:
+For this to work:
 
-- `autoconfig.<domain>` ve `autodiscover.<domain>` CNAME kayıtları sunucu adına
-  yönlenmeli (DNS sihirbazı ekler);
-- Let's Encrypt açık olmalı (`MAILBAA_ACME=true`, varsayılan) ve 80/443 portları
-  internetten erişilebilir olmalı. Panel bu adlar için sertifikayı, adlar
-  sunucuya yönlendiğinde kendisi alır: açılıştan bir dakika sonra, sonra 12
-  saatte bir ve bir domain eklendiğinde ya da sihirbaz bir kayıt yazdığında hemen.
+- the `autoconfig.<domain>` and `autodiscover.<domain>` CNAME records must point to
+  the server name (the DNS wizard adds them);
+- Let's Encrypt must be on (`MAILBAA_ACME=true`, the default) and ports 80/443 must be
+  reachable from the internet. The panel obtains the certificate for these names
+  itself once they point to the server: one minute after startup, then every 12
+  hours, and immediately when a domain is added or the wizard writes a record.
 
-## DKIM anahtarını yenileme
+## Rotating the DKIM key
 
-Domain sayfasının DKIM bölümünde:
+In the DKIM section of the domain page:
 
-1. **DKIM anahtarını yenile**: yeni bir anahtar hazırlanır, ama henüz imzalamada kullanılmaz.
-2. Yeni TXT kaydını yayınlayın: **DNS sihirbazı** ekleyebilir ya da elle girin.
-   Mevcut DKIM kaydını silmeyin.
-3. Kayıt DNS'te görününce **Aktifleştir**'e basın. Panel kaydı DNS'te göremezse
-   aktifleştirmez; DNS önbellekleri bunu 30 dakikaya kadar geciktirebilir.
-4. En az 7 gün sonra eski anahtarın kaydı **Eski DKIM kayıtları** altında
-   listelenir; **Eski kaydı Cloudflare'den sil** ile ya da elle silebilirsiniz.
+1. **DKIM anahtarını yenile** (Rotate DKIM key): a new key is prepared but not yet used for signing.
+2. Publish the new TXT record: the **DNS sihirbazı** (DNS wizard) can add it, or enter
+   it by hand. Do not delete the existing DKIM record.
+3. Once the record is visible in DNS, press **Aktifleştir** (Activate). The panel does
+   not activate the key if it cannot see the record in DNS; DNS caches can delay this by
+   up to 30 minutes.
+4. After at least 7 days, the old key's record is listed under **Eski DKIM kayıtları**
+   (Old DKIM records); you can delete it with **Eski kaydı Cloudflare'den sil** (Delete
+   the old record from Cloudflare) or by hand.
 
-Bir domainin DKIM anahtarı yoksa (örneğin oluşturulurken bir hata olduysa)
-aynı bölümde **DKIM anahtarı oluştur** düğmesi görünür.
+If a domain has no DKIM key (for example because of an error when it was created),
+the same section shows a **DKIM anahtarı oluştur** (Create DKIM key) button.
 
-## İki adımlı doğrulama (2FA)
+## Two-factor authentication (2FA)
 
-Her yönetici üst menüdeki **Hesabım → 2FA ayarları** sayfasından TOTP tabanlı
-iki adımlı doğrulamayı açabilir. Doğrulama uygulamasıyla (Aegis, Google
-Authenticator, 1Password vb.) QR kodu okutun ve uygulamanın gösterdiği kodla
-onaylayın. Ardından gösterilen 10 kurtarma kodunu saklayın: bunlar yalnızca
-bir kez gösterilir ve her biri bir kez kullanılabilir.
+Every admin can turn on TOTP-based two-factor authentication from **Hesabım → 2FA
+ayarları** (My account → 2FA settings) in the top menu. Scan the QR code with an
+authenticator app (Aegis, Google Authenticator, 1Password, etc.) and confirm with
+the code the app shows. Then save the 10 recovery codes you are given: they are
+shown only once, and each can be used once.
 
-- Girişte şifreden sonra 6 haneli kod (ya da bir kurtarma kodu) istenir. Bu
-  adım 5 dakika ve 5 deneme ile sınırlıdır.
-- 2FA'yı kapatmak ya da yeni kurtarma kodları üretmek için şifre **ve** güncel
-  kod gerekir. Bu sayfalarda 5 hatalı koddan sonra işlem 15 dakika kilitlenir.
-- Süper yönetici **Ayarlar → Güvenlik** bölümünden 2FA'yı tüm yöneticiler için
-  zorunlu yapabilir. 2FA kurmamış bir yönetici giriş yaptıktan sonra yalnızca
-  kurulum sayfasını görür. Telefonunu ve kurtarma kodlarını kaybeden başka bir
-  yöneticinin 2FA'sını **Yöneticiler** sayfasından sıfırlayabilir.
+- At login, a 6-digit code (or a recovery code) is asked for after the password. This
+  step is limited to 5 minutes and 5 attempts.
+- Turning 2FA off or generating new recovery codes requires the password **and** a
+  current code. On these pages, the operation is locked for 15 minutes after 5 wrong
+  codes.
+- A super admin can make 2FA mandatory for all admins under **Ayarlar → Güvenlik**
+  (Settings → Security). An admin who has not set up 2FA then sees only the setup page
+  after logging in. If another admin loses both their phone and recovery codes, a super
+  admin can reset that admin's 2FA on the **Yöneticiler** (Admins) page.
 
-### 2FA kurtarma
+### 2FA recovery
 
-Tek süper yönetici telefonunu ve kurtarma kodlarını birlikte kaybederse panele
-giremez; 2FA'yı sunucudan kaldırın:
+If the only super admin loses both their phone and recovery codes, they cannot get
+into the panel; remove 2FA from the server:
 
 ```sh
 scripts/mailbaa admin reset-2fa admin
-# ya da: docker compose exec panel mailbaa admin reset-2fa -username admin
+# or: docker compose exec panel mailbaa admin reset-2fa -username admin
 ```
 
-Komut yöneticinin TOTP sırrını, kurtarma kodlarını ve yarım kalmış 2FA
-girişlerini siler ve bir uyarı yazar: hesap bundan sonra yalnızca şifreyle
-girer. Giriş yapıp 2FA'yı **hemen** yeniden açın. Sunucuya erişebilen herkes bu
-komutu çalıştırabileceği için 2FA, sunucu erişimine karşı değil panel şifresinin
-çalınmasına karşı bir korumadır.
+The command deletes the admin's TOTP secret, recovery codes and unfinished 2FA
+logins, and prints a warning: from then on the account logs in with the password
+alone. Log in and turn 2FA back on **immediately**. Because anyone with access to the
+server can run this command, 2FA protects against a stolen panel password, not
+against server access.
 
 ## API
 
-**Hesabım → API anahtarları** bölümünden bir anahtar oluşturun
-(`mb_` ile başlar). Anahtar yalnızca oluşturulduğunda gösterilir; veritabanında
-yalnızca SHA-256 özeti saklanır.
+Create a key under **Hesabım → API anahtarları** (My account → API keys); it starts
+with `mb_`. The key is shown only when it is created; the database stores only its
+SHA-256 hash.
 
-Anahtar, sahibi olan yöneticinin yetkileriyle çalışır. Domain yöneticisinin
-anahtarı yalnızca kendi domainlerini görür; başka bir domain `404` döner.
-İstekler yalnızca `Authorization: Bearer <anahtar>` başlığıyla doğrulanır.
-Panel oturum çerezi API'de geçmez.
+A key works with the permissions of the admin who owns it. A domain admin's key sees
+only that admin's own domains; any other domain returns `404`. Requests are
+authenticated only by the `Authorization: Bearer <key>` header. The panel session
+cookie is not accepted by the API.
 
 ```sh
 KEY=mb_0123456789abcdef0123456789abcdef
 curl -H "Authorization: Bearer $KEY" https://mail.example.com/api/v1/domains
 curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d '{"local_part":"ali","password":"Uzun-Bir-Sifre1","display_name":"Ali","quota_mib":1024}' \
+  -d '{"local_part":"ali","password":"A-Long-Password1","display_name":"Ali","quota_mib":1024}' \
   https://mail.example.com/api/v1/domains/1/mailboxes
 ```
 
-| Uç nokta | Açıklama |
+| Endpoint | Description |
 |---|---|
-| `GET /api/v1/domains` | Erişilebilen domainler |
-| `GET /api/v1/domains/{id}/mailboxes` | Domainin posta kutuları |
+| `GET /api/v1/domains` | Accessible domains |
+| `GET /api/v1/domains/{id}/mailboxes` | The domain's mailboxes |
 | `POST /api/v1/domains/{id}/mailboxes` | `{local_part, password, display_name, quota_mib}` → `201` |
-| `DELETE /api/v1/mailboxes/{id}` | Posta kutusunu ve Maildir'ını siler → `204` |
-| `POST /api/v1/domains/{id}/aliases` | `{source_local, goto: [...]}` (boş `source_local`: catch-all) → `201` |
-| `DELETE /api/v1/aliases/{id}` | Takma adı siler → `204` |
+| `DELETE /api/v1/mailboxes/{id}` | Deletes the mailbox and its Maildir → `204` |
+| `POST /api/v1/domains/{id}/aliases` | `{source_local, goto: [...]}` (empty `source_local`: catch-all) → `201` |
+| `DELETE /api/v1/aliases/{id}` | Deletes the alias → `204` |
 
-Hatalar `{"error":"<kod>"}` biçiminde döner:
+Errors are returned as `{"error":"<code>"}`:
 
-| Durum | Kod |
+| Status | Code |
 |---|---|
 | `400` | `bad_request` |
 | `401` | `unauthorized` |
-| `403` | `2fa_required` (2FA zorunluyken anahtar sahibinde 2FA yoksa) |
+| `403` | `2fa_required` (2FA is mandatory and the key's owner has no 2FA) |
 | `404` | `not_found` |
 | `409` | `exists` |
-| `422` | Doğrulama hatası; örneğin `password_too_short`, `invalid_address` |
-| `429` | `rate_limited` (aynı IP'den 15 dakikada 10 geçersiz anahtar) |
+| `422` | Validation error; for example `password_too_short`, `invalid_address` |
+| `429` | `rate_limited` (10 invalid keys in 15 minutes from the same IP) |
 
-## Kaba kuvvet koruması
+## Brute-force protection
 
-Panel, Dovecot'un kimlik doğrulama politika sunucusudur (iç port 8081, dışarı
-açılmaz). IMAP, ManageSieve ve SMTP kimlik doğrulaması (Postfix, Dovecot
-üzerinden doğrular) bu denetimden geçer.
+The panel is Dovecot's authentication policy server (internal port 8081, not exposed).
+IMAP, ManageSieve and SMTP authentication (Postfix authenticates through Dovecot)
+all go through this check.
 
-- Bir adresten 10 dakikada 10 hatalı posta girişi o adresi 30 dakika engeller.
-  Engel tekrarlandıkça süre ikiye katlanır (en çok 24 saat). Aynı hesap için
-  aynı yanlış şifre (ör. eski şifreyi deneyip duran bir telefon) bir kez
-  sayılır. Dovecot'un iç hataları ya da süresi dolmuş/kapalı hesaplar
-  sayılmaz.
-- Posta girişinden engellenen adres panele de giriş yapamaz. Panel girişinde
-  15 dakikada 10 hatalı deneme 15 dakikalık engel getirir (tekrarda iki kat).
-- Docker ağ geçidi, iç hizmet adresleri ve **Güvenlik** sayfasındaki izin
-  listesi hiç engellenmez, yalnızca 2 saniye yavaşlatılır.
-- Panel kapalıysa posta girişleri durmaz (koruma o sırada çalışmaz).
+- 10 failed mail logins in 10 minutes from one address block that address for 30
+  minutes. The duration doubles each time the block recurs (up to 24 hours). The same
+  wrong password for the same account (e.g. a phone that keeps trying an old password)
+  is counted once. Dovecot's internal errors and expired/disabled accounts are not
+  counted.
+- An address blocked for mail logins cannot log in to the panel either. For panel
+  logins, 10 failed attempts in 15 minutes bring a 15-minute block (doubling on
+  recurrence).
+- The Docker gateway, internal service addresses and the allowlist on the **Güvenlik**
+  (Security) page are never blocked, only slowed down by 2 seconds.
+- If the panel is down, mail logins keep working (without this protection in the
+  meantime).
 
-**Ağ geçidi uyarısı.** Docker'ın userland proxy'si üzerinden gelen
-bağlantılar (IPv6 istemcilerin yayınlanmış portlara gelmesi, hairpin NAT,
-rootless Docker) Dovecot'a ağ geçidinin adresinden (`172.31.250.1`) görünür.
-Bu adres engellenemez; bunun yerine ağ geçidi üzerinden 10 dakikada 10 farklı
-yanlış şifre alan **hesap**, ağ geçidi üzerinden engellenir. Bu durum
-**Güvenlik** sayfasında uyarı olarak görünür. Gerçek istemci adreslerini
-görmek için compose ağında IPv6'yı açın ya da Docker ayarında
-(`/etc/docker/daemon.json`) `"userland-proxy": false` kullanıp Docker'ı yeniden
-başlatın.
+**Gateway warning.** Connections that arrive through Docker's userland proxy (IPv6
+clients reaching published ports, hairpin NAT, rootless Docker) appear to Dovecot as
+coming from the gateway's address (`172.31.250.1`). This address cannot be blocked;
+instead, an **account** that receives 10 different wrong passwords in 10 minutes
+through the gateway is blocked for logins through the gateway. This appears as a
+warning on the **Güvenlik** (Security) page. To see real client addresses, enable IPv6
+on the compose network, or set `"userland-proxy": false` in the Docker configuration
+(`/etc/docker/daemon.json`) and restart Docker.
 
-Panel girişleri için de aynısı geçerlidir: ağ geçidinden gelen `/login`
-denemeleri **yönetici hesabına** göre (15 dakikada 10 farklı yanlış şifre →
-15 dakika, tekrarda iki kat), `/me` denemeleri **posta hesabına** göre sayılır.
-`/me` denemeleri posta girişleriyle aynı sayaca girer: ağ geçidi üzerinden
-posta tarafında engellenen bir hesap `/me`'ye de giremez, `/me`'de yanlış
-şifre deneyen de posta girişini kilitler. Deneme, şifre kontrol edilmeden önce
-ayrılır; aynı anda gönderilen istekler eşiği aşamaz. Bu hesap engelleri
-yalnızca ağ geçidinden gelen girişleri etkiler: aynı hesap gerçek bir adresten
-girebilir. API anahtarları rastgele ve uzun olduğundan ağ geçidinde yalnızca
-yavaşlatılır.
+The same applies to panel logins: `/login` attempts from the gateway are counted per
+**admin account** (10 different wrong passwords in 15 minutes → 15 minutes, doubling
+on recurrence), and `/me` attempts per **mail account**. `/me` attempts share a counter
+with mail logins: an account blocked on the mail side through the gateway cannot log in
+to `/me` either, and someone trying wrong passwords on `/me` also locks mail login. An
+attempt is reserved before the password is checked, so requests sent at the same time
+cannot exceed the threshold. These account blocks affect only logins from the gateway:
+the same account can log in from a real address. Because API keys are random and long,
+they are only slowed down on the gateway.
 
-**Engeli kaldırma.** Süper yönetici **Güvenlik** sayfasından engelleri görür
-ve kaldırır. Kendi adresiniz engellendiyse ve panele giremiyorsanız sunucuda:
+**Removing a block.** A super admin can see and remove blocks on the **Güvenlik**
+(Security) page. If your own address is blocked and you cannot get into the panel, run
+on the server:
 
 ```sh
 docker compose exec panel mailbaa guard list
-docker compose exec panel mailbaa guard unblock 203.0.113.7   # adres (IPv6: /64)
-docker compose exec panel mailbaa guard unblock ali@example.com  # ağ geçidi hesap engeli (posta, /me ya da yönetici adı)
+docker compose exec panel mailbaa guard unblock 203.0.113.7   # address (IPv6: /64)
+docker compose exec panel mailbaa guard unblock ali@example.com  # gateway account block (mail, /me or admin name)
 docker compose exec panel mailbaa guard unblock all
 ```
 
-## Saatlik gönderim limiti
+## Hourly sending limit
 
-Domain ayarlarındaki **saatlik gönderim limiti** (0 = sınırsız), o domainin her
-posta hesabının son bir saatte gönderebileceği alıcı sayısıdır. Postfix, 587 ve
-465 portlarından gelen her postanın sonunda panelin politika sunucusuna sorar
-(iç port 10031, dışarı açılmaz; yalnızca Postfix'in sabit adresine cevap verir).
-Limit aşılınca posta `451 4.7.1 Saatlik gönderim limiti aşıldı` ile geri
-çevrilir; istemci daha sonra yeniden dener. Sayaçlar paneli yeniden başlatınca
-kaybolmaz. Panel kapalıyken Postfix postayı limitsiz geçirir (posta durmaz).
+The **saatlik gönderim limiti** (hourly sending limit, 0 = unlimited) in the domain
+settings is the number of recipients each mail account in that domain can send to within
+the last hour. At the end of every message arriving on ports 587 and 465, Postfix asks
+the panel's policy server (internal port 10031, not exposed; it answers only Postfix's
+fixed address). When the limit is exceeded, the message is turned away with
+`451 4.7.1 Saatlik gönderim limiti aşıldı` ("Hourly sending limit exceeded"); the client
+tries again later. The counters survive a panel restart. While the panel is down,
+Postfix lets mail through without a limit (mail does not stop).
 
 ## Spam
 
-Gelen her posta Rspamd ile puanlanır:
+Every incoming message is scored by Rspamd:
 
-- **6 ve üstü** puan alan posta her domainde alıcının **Junk** klasörüne
-  konur (Rspamd postaya `X-Spam: Yes` başlığı ekler, Dovecot bunu Junk'a
-  taşır).
-- **15 ve üstü** puan alan postada ne olacağını domain ayarlarındaki
-  **spam eylemi** belirler (domain yöneticileri de değiştirebilir):
-  - **Reddet** (varsayılan): posta SMTP aşamasında `554` ile geri çevrilir.
-  - **Junk klasörüne taşı**: posta reddedilmez, o da Junk'a konur. Bir
-    postanın alıcılarından biri bile böyle bir domaindeyse posta hiç
-    reddedilmez ve bütün alıcılara Junk klasörüne gider.
-- GTUBE test kalıbı her domainde reddedilir (Rspamd bunu domain ayarına
-  bakmadan önce yakalar).
+- Mail scoring **6 or more** is placed in the recipient's **Junk** folder on every
+  domain (Rspamd adds an `X-Spam: Yes` header, and Dovecot moves the message to Junk).
+- What happens to mail scoring **15 or more** is decided by the **spam eylemi** (spam
+  action) in the domain settings (domain admins can change it too):
+  - **Reddet** (Reject, the default): the message is refused with `554` during SMTP.
+  - **Junk klasörüne taşı** (Move to the Junk folder): the message is not rejected and
+    goes to Junk as well. If even one of a message's recipients is in such a domain, the
+    message is not rejected at all and goes to the Junk folder for all recipients.
+- The GTUBE test pattern is rejected on every domain (Rspamd catches it before looking
+  at the domain setting).
 
-Spam eylemi değişikliği yaklaşık bir dakikada etkinleşir: Rspamd ayarları
-panelden 30 saniyede bir çeker ve son kopyayı kendi diskinde saklar (yeniden
-başlatmada ve panel kapalıyken o kopya kullanılır). Yalnızca ilk kurulumda,
-Rspamd ayarları panelden ilk kez alana kadar geçen birkaç saniyede bütün
-domainler 15 üstünü reddeder.
+A change to the spam action takes effect in about a minute: Rspamd fetches the settings
+from the panel every 30 seconds and keeps the last copy on its own disk (that copy is
+used after a restart and while the panel is down). Only on first installation, during
+the few seconds before Rspamd first fetches the settings from the panel, do all domains
+reject mail scoring 15 or more.
 
-Kullanıcılar filtreyi kendileri eğitebilir: bir postayı Junk klasörüne
-taşımak onu **spam**, Junk'tan başka bir klasöre (Çöp kutusu hariç) taşımak
-**spam değil** olarak öğretir. Rspamd'nin denetim portu (11334) dışarı açılmaz
-ve yalnızca Dovecot'un sabit adresinden gelen öğretme isteklerini kabul eder.
+Users can train the filter themselves: moving a message to the Junk folder teaches it as
+**spam**, and moving it from Junk to another folder (except Trash) teaches it as **not
+spam**. Rspamd's controller port (11334) is not exposed and accepts only training
+requests from Dovecot's fixed address.
 
-**Yönlendirmeler.** Bir posta kutusu en fazla 5 adrese yönlendirilebilir
-(yönetici sayfasında da `/me`'de de; kutunun kendisinde kopya tutmak
-sayılmaz). Daha fazlası gerekirse yönetici bir takma ad (alias) oluşturur.
-Yönlendirme, domainin spam kurallarının kutuya bıraktığı her postayı
-gönderir: Junk'a konacak (6 ve üstü puanlı) postalar da yönlendirilir; spam
-eylemi **Junk klasörüne taşı** olan bir domainde 15 üstü puanlı postalar da.
-Bu, sunucunuzun dışarıdaki itibarını etkileyebilir. Yönlendirmeler spam'e
-karşı ayrıca süzülmez.
+**Forwarding.** A mailbox can forward to at most 5 addresses (both on the admin page and
+in `/me`; keeping a copy in the mailbox itself does not count). If more are needed, an
+admin creates an alias. Forwarding sends every message that the domain's spam rules let
+through to the mailbox: messages bound for Junk (scoring 6 or more) are forwarded too,
+and on a domain whose spam action is **Junk klasörüne taşı** (Move to the Junk folder),
+so are messages scoring 15 or more. This can affect your server's outside reputation.
+Forwarded mail gets no additional spam filtering.
 
-## Relay (dış SMTP sunucusu)
+## Relay (external SMTP server)
 
-**Ayarlar → Relay ayarları** (yalnız süper yönetici) ile giden postaları
-Amazon SES, Mailgun gibi bir SMTP sunucusu üzerinden gönderebilirsiniz: sunucu
-adı, port (25, 465 ya da 587), kullanıcı adı ve şifre. Bağlantı her zaman
-şifrelidir (465 doğrudan TLS, 25/587 STARTTLS). Şifre panel veritabanında
-şifreli saklanır ve sayfada bir daha gösterilmez; düzenlerken boş bırakırsanız
-eskisi korunur. Kaydedince Postfix hemen yeniden yapılandırılır. **SPF include**
-alanına sağlayıcının SPF alan adını (ör. `amazonses.com`) yazarsanız, relay
-açıkken DNS sihirbazı SPF kaydına `include:` olarak ekler ve DNS kontrolü bunu
-arar.
+With **Ayarlar → Relay ayarları** (Settings → Relay settings, super admin only) you can
+send outgoing mail through an SMTP server such as Amazon SES or Mailgun: server name,
+port (25, 465 or 587), username and password. The connection is always encrypted (465
+direct TLS, 25/587 STARTTLS). The password is stored encrypted in the panel database and
+is not shown on the page again; if you leave it empty when editing, the old one is kept.
+Postfix is reconfigured as soon as you save. If you enter the provider's SPF domain
+(e.g. `amazonses.com`) in the **SPF include** field, then while the relay is on the DNS
+wizard adds it to the SPF record as an `include:` and the DNS check looks for it.
 
-## Ortam değişkenleri
+## Environment variables
 
-`.env` dosyasına ya da komut satırına yazılır.
+Set these in the `.env` file or on the command line.
 
-| Değişken | Varsayılan | Açıklama |
+| Variable | Default | Description |
 |---|---|---|
-| `MAILBAA_HOSTNAME` | (zorunlu) | Sunucu adı, ör. `mail.example.com`. MX kayıtları ve sertifika bu adı kullanır. |
-| `MAILBAA_ACME` | `true` | Let's Encrypt sertifikası alınsın mı. Yerel deneme için `false` (yalnızca kendinden imzalı sertifika). |
-| `MAILBAA_ACME_EMAIL` | boş | Let's Encrypt hesabı için iletişim e-postası (isteğe bağlı). |
-| `MAILBAA_PUBLIC_IP` | boş | Sunucunun genel IP adres(ler)i, virgül ya da boşlukla ayrılmış. Ayarlar sayfasında kaydedilene kadar kullanılır. |
-| `MAILBAA_DNS_SERVER` | boş | DNS kontrolünde, DKIM aktifleştirmede ve otomatik ayar sertifikalarında kullanılacak DNS sunucusu, ör. `1.1.1.1` ya da `1.1.1.1:53`. Boşsa sistemin DNS'i kullanılır. |
-| `MAILBAA_SUBNET` | `172.31.250.0/24` | İç compose ağının alt ağı (/24). Sabit adresler: Dovecot `.10`, panel `.20`, Postfix `.30`, Rspamd `.40`. Değiştirirseniz `MAILBAA_IP_PREFIX`'i de aynı ağa göre ayarlayın. |
-| `MAILBAA_IP_PREFIX` | `172.31.250` | `MAILBAA_SUBNET`'in ilk üç sekizlisi (sabit adresler bundan türetilir). |
-| `MAILBAA_PROXY` | `false` | Proxy modu (panel bir web sunucusunun arkasında). Tek başına yetmez: `COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml` de gerekir; ikisini `install.sh` yazar. |
-| `MAILBAA_TRUSTED_PROXY` | compose ağ geçidi (`<MAILBAA_IP_PREFIX>.1/32`) | Proxy modunda `X-Forwarded-For` başlığına güvenilen adresler (CIDR, virgülle ayrılmış). |
+| `MAILBAA_HOSTNAME` | (required) | Server name, e.g. `mail.example.com`. The MX records and the certificate use this name. |
+| `MAILBAA_ACME` | `true` | Whether to obtain a Let's Encrypt certificate. Use `false` for a local trial (self-signed certificate only). |
+| `MAILBAA_ACME_EMAIL` | empty | Contact email for the Let's Encrypt account (optional). |
+| `MAILBAA_PUBLIC_IP` | empty | The server's public IP address(es), separated by a comma or space. Used until a value is saved on the Settings page. |
+| `MAILBAA_DNS_SERVER` | empty | DNS server to use for the DNS check, DKIM activation and autoconfiguration certificates, e.g. `1.1.1.1` or `1.1.1.1:53`. If empty, the system's DNS is used. |
+| `MAILBAA_SUBNET` | `172.31.250.0/24` | Subnet of the internal compose network (/24). Fixed addresses: Dovecot `.10`, panel `.20`, Postfix `.30`, Rspamd `.40`. If you change it, set `MAILBAA_IP_PREFIX` to match the same network. |
+| `MAILBAA_IP_PREFIX` | `172.31.250` | The first three octets of `MAILBAA_SUBNET` (the fixed addresses are derived from it). |
+| `MAILBAA_PROXY` | `false` | Proxy mode (the panel is behind a web server). Not enough on its own: `COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml` is needed too; `install.sh` writes both. |
+| `MAILBAA_TRUSTED_PROXY` | compose gateway (`<MAILBAA_IP_PREFIX>.1/32`) | Addresses whose `X-Forwarded-For` header is trusted in proxy mode (CIDR, comma-separated). |
 
-Panel, Postfix ve Dovecot konteynerlerindeki iç ajana (`mailbaa-agent`, port
-8700, dışarı açılmaz) ilk açılışta üretilen `/data/agent/token` ile erişir. Bu
-dosya yalnızca panel kullanıcısına ve root'a açıktır (`0600`); Postfix/Dovecot
-süreçleri onu okuyamaz.
+The panel reaches the internal agent in the Postfix and Dovecot containers
+(`mailbaa-agent`, port 8700, not exposed) with `/data/agent/token`, generated on first
+startup. This file is readable only by the panel user and root (`0600`); the
+Postfix/Dovecot processes cannot read it.
 
-## Proxy modu (nginx arkasında)
+## Proxy mode (behind nginx)
 
-Sunucuda 80/443'ü kullanan bir web sunucusu (nginx, Caddy, Apache) varsa panel
-onun arkasında çalışabilir. `install.sh` bu portları dolu bulunca proxy modunu
-önerir ve `.env`'e şunları yazar:
+If a web server on the machine (nginx, Caddy, Apache) uses 80/443, the panel can run
+behind it. When `install.sh` finds these ports in use, it suggests proxy mode and writes
+the following to `.env`:
 
 ```sh
 MAILBAA_PROXY=true
 COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
 ```
 
-Bu modda:
+In this mode:
 
-- Panel 80/443'ü kullanmaz; konteynerin içinde düz HTTP `:8080`'de dinler ve
-  bu port sunucuda yalnızca `127.0.0.1:8080`'e açılır (`docker-compose.proxy.yml`,
-  `ports: !override` için Docker Compose 2.24.4+). Postfix ve Dovecot portları
-  (25, 465, 587, 143, 993) değişmez.
-- `X-Forwarded-For` yalnızca güvenilen proxy'den gelirse dikkate alınır
-  (`MAILBAA_TRUSTED_PROXY`, varsayılan compose ağ geçidi `<MAILBAA_IP_PREFIX>.1/32`:
-  sunucudaki nginx yayınlanan porta bu adresten ulaşır). İstemci, zincirde en
-  sağdaki güvenilmeyen adrestir; bozuk bir başlık yok sayılır. Kaba kuvvet
-  koruması ve kayıtlar bu adresi görür. Başka bir adresten gelen başlık yok
-  sayılır.
-- Oturum çerezleri yine `Secure`'dır: panele yalnızca `https://` ile dışarıdaki
-  site üzerinden girin.
-- Let's Encrypt HTTP doğrulaması (port 80) yapılmaz.
-- Web sunucusu bir isteği düz HTTP ile aldıysa (`X-Forwarded-Proto: http`)
-  panel yalnızca Thunderbird'ün otomatik ayar yollarını yanıtlar; giriş, panel
-  ve API `https://<sunucu adı>`'na yönlendirilir (308).
-- Bozuk bir `X-Forwarded-For` (istemci yerinde IP olmayan bir değer) güvenilen
-  proxy'nin adresine düşmez: bu istekler ortak `100::` adresinden (`100::/64`,
-  günlükte `invalid-xff`) sayılır ve eşik aşılınca birlikte engellenir.
-  Başlıksız gelen istekler proxy'nin adresinden sayılır; panel bunu bir kez
-  uyarı olarak günlüğe yazar.
-- Güvenilen adres compose ağ geçidi olduğu için sunucunun kendisinde çalışan
-  her süreç (`127.0.0.1:8080`'e bağlanan) güvenilir sayılır ve
-  `X-Forwarded-For` gönderebilir. Sunucuda güvenmediğiniz kullanıcılar varsa
-  bunu göz önünde bulundurun.
-- `127.0.0.1`'e yayınlanan portların yalnızca sunucudan erişilebilir olması
-  için Docker 28 veya yenisi önerilir (eski sürümlerde aynı ağdaki makineler
-  bu porta doğrudan yönlendirmeyle ulaşabiliyordu).
+- The panel does not use 80/443; inside the container it listens on `:8080` over plain
+  HTTP, and on the server this port is published only on `127.0.0.1:8080`
+  (`docker-compose.proxy.yml`; Docker Compose 2.24.4+ for `ports: !override`). The
+  Postfix and Dovecot ports (25, 465, 587, 143, 993) do not change.
+- `X-Forwarded-For` is considered only if it comes from a trusted proxy
+  (`MAILBAA_TRUSTED_PROXY`, by default the compose gateway `<MAILBAA_IP_PREFIX>.1/32`:
+  nginx on the server reaches the published port from this address). The client is the
+  rightmost untrusted address in the chain; a malformed header is ignored. Brute-force
+  protection and the logs see this address. A header coming from any other address is
+  ignored.
+- Session cookies are still `Secure`: access the panel only through the external site,
+  over `https://`.
+- Let's Encrypt HTTP validation (port 80) is not performed.
+- If the web server received a request over plain HTTP (`X-Forwarded-Proto: http`), the
+  panel answers only Thunderbird's autoconfiguration paths; login, the panel and the API
+  are redirected to `https://<server name>` (308).
+- A malformed `X-Forwarded-For` (a value that is not an IP in the client's position) does
+  not fall back to the trusted proxy's address: these requests are counted under the
+  shared address `100::` (`100::/64`, `invalid-xff` in the log) and are blocked together
+  when the threshold is exceeded. Requests without the header are counted under the
+  proxy's address; the panel logs a warning about this once.
+- Because the trusted address is the compose gateway, every process running on the server
+  itself (connecting to `127.0.0.1:8080`) is considered trusted and can send
+  `X-Forwarded-For`. Keep this in mind if there are users on the server you do not trust.
+- Docker 28 or newer is recommended so that ports published on `127.0.0.1` are reachable
+  only from the server (in older versions, machines on the same network could reach such
+  a port through direct routing).
 
-`install.sh` sonunda örnek bir nginx ayarı yazdırır. Özü:
+`install.sh` prints a sample nginx configuration at the end. In essence:
 
 ```nginx
 server {
@@ -454,10 +461,10 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
-# Thunderbird düz HTTP'yi de dener: 80'de yalnızca otomatik ayar yollarını iletin.
+# Thunderbird also tries plain HTTP: on 80, forward only the autoconfiguration paths.
 server {
     listen 80;
-    server_name autoconfig.ornek.com autodiscover.ornek.com;
+    server_name autoconfig.example.com autodiscover.example.com;
     location = /mail/config-v1.1.xml {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
@@ -476,213 +483,208 @@ server {
 }
 ```
 
-`autoconfig.`/`autodiscover.` adlarının HTTPS'i (sertifikası dahil) proxy
-modunda web sunucunuzun işidir: panel bu adlar için sertifika almaz; 443
-bloğunu bu adları içeren bir sertifikayla çoğaltın.
+In proxy mode, HTTPS for the `autoconfig.`/`autodiscover.` names (including the
+certificate) is your web server's job: the panel does not obtain certificates for these
+names; duplicate the 443 block with a certificate that covers them.
 
-`X-Forwarded-For`'u `$proxy_add_x_forwarded_for` ile ekleyin (üzerine yazan
-`$remote_addr` da olur); nginx ile panel arasında başka bir proxy varsa onu
-`MAILBAA_TRUSTED_PROXY`'ye ekleyin.
+Add `X-Forwarded-For` with `$proxy_add_x_forwarded_for` (`$remote_addr`, which
+overwrites it, also works); if there is another proxy between nginx and the panel, add
+it to `MAILBAA_TRUSTED_PROXY`.
 
-**Cloudflare proxy'si (turuncu bulut).** Sunucu adı (`MAILBAA_HOSTNAME`)
-her zaman **yalnızca DNS** (gri bulut) kalmalıdır: MX kayıtları bu ada
-yönlenir, IMAP/SMTP istemcileri bu adla bağlanır ve Cloudflare'in proxy'si
-posta portlarını (25, 465, 587, 143, 993) taşımaz. Paneli yine de
-Cloudflare'in arkasına almak isterseniz ayrı bir ad kullanın (ör.
-`panel.example.com`); bu kurulum **desteklenmez** ve yalnızca dıştaki nginx o
-adı da (kendi sertifikasıyla) sunuyorsa çalışır. Cloudflare'de SSL/TLS modu
-**Full (strict)** olmalı, **Flexible değil**: Flexible'da Cloudflare nginx'e
-düz HTTP ile bağlanır, panel bu istekleri `https://`'e yönlendirir ve sonsuz
-yönlendirme döngüsü oluşur (trafik de Cloudflare ile sunucu arasında
-şifresiz gider).
+**Cloudflare proxy (orange cloud).** The server name (`MAILBAA_HOSTNAME`) must always
+stay **DNS only** (grey cloud): MX records point to this name, IMAP/SMTP clients connect
+with it, and Cloudflare's proxy does not carry the mail ports (25, 465, 587, 143, 993).
+If you still want the panel behind Cloudflare, use a separate name (e.g.
+`panel.example.com`); this setup is **not supported** and works only if the outer nginx
+serves that name too (with its own certificate). The SSL/TLS mode in Cloudflare must be
+**Full (strict)**, **not Flexible**: with Flexible, Cloudflare connects to nginx over
+plain HTTP, the panel redirects these requests to `https://`, and an endless redirect
+loop results (the traffic between Cloudflare and the server is also unencrypted).
 
-Böyle ayrı bir panel adı Cloudflare'in arkasındaysa nginx'in gördüğü adres
-Cloudflare'inkidir. nginx'te gerçek istemciyi geri alın (Cloudflare'in güncel
-IP aralıklarının tamamını yazın):
+If such a separate panel name is behind Cloudflare, the address nginx sees is
+Cloudflare's. Restore the real client in nginx (list all of Cloudflare's current IP
+ranges):
 
 ```nginx
-# http { ... } içinde
-set_real_ip_from 173.245.48.0/20;   # ... Cloudflare'in diğer IPv4/IPv6 aralıkları
+# inside http { ... }
+set_real_ip_from 173.245.48.0/20;   # ... Cloudflare's other IPv4/IPv6 ranges
 set_real_ip_from 2400:cb00::/32;
 real_ip_header CF-Connecting-IP;
 ```
 
-Böylece `$proxy_add_x_forwarded_for` gerçek istemciyi ekler.
+This way `$proxy_add_x_forwarded_for` adds the real client.
 
-### Postfix/Dovecot sertifikası (proxy modu)
+### Postfix/Dovecot certificate (proxy mode)
 
-Posta sunucuları `/data/certs/fullchain.pem` ve `privkey.pem`'i kullanmaya devam
-eder. Proxy modunda bu sertifika iki yoldan biriyle gelir:
+The mail servers keep using `/data/certs/fullchain.pem` and `privkey.pem`. In proxy mode
+this certificate comes in one of two ways:
 
-1. **Cloudflare DNS-01 (önerilen).** Ayarlar > *Sertifika (proxy modu)*
-   bölümünde kendi Cloudflare token'larınızdan birini seçin (token'ın
-   `Zone:DNS:Edit` izni olmalı). Panel Let's Encrypt'ten sunucu adı için
-   DNS-01 ile sertifika alır ve yeniler. Bu sırada Cloudflare'de **yalnızca**
-   `_acme-challenge.<ad>` TXT kayıtları eklenir ve doğrulamadan sonra silinir;
-   başka kayda dokunulmaz. Token yalnızca sahibi aktif bir süper yönetici
-   olduğu sürece kullanılır ve kayıtlara yazılmaz. Başka bir süper yöneticinin
-   seçtiği token, siz "Hiçbiri" ile kaydetseniz de kalır; kaldırmak için
-   "Diğer yöneticinin token'ını kaldır" kutusunu işaretleyin.
-2. **Elle.** Token seçilmezse sertifika dosyaları elle konur; ör. sunucudaki
-   certbot'un sertifikası:
+1. **Cloudflare DNS-01 (recommended).** Under Ayarlar > *Sertifika (proxy modu)*
+   (Settings > Certificate (proxy mode)), choose one of your own Cloudflare tokens (the
+   token needs the `Zone:DNS:Edit` permission). The panel obtains and renews a
+   certificate for the server name from Let's Encrypt with DNS-01. During this, **only**
+   `_acme-challenge.<name>` TXT records are added in Cloudflare, and they are deleted
+   after validation; no other record is touched. The token is used only as long as its
+   owner is an active super admin, and it is never written to the logs. A token chosen by
+   another super admin stays even if you save with "Hiçbiri" (None); to remove it, tick
+   "Diğer yöneticinin token'ını kaldır" (Remove the other admin's token).
+2. **By hand.** If no token is selected, the certificate files are put in place by hand;
+   e.g. the certificate from certbot on the server:
 
    ```sh
    docker compose cp -L /etc/letsencrypt/live/mail.example.com/fullchain.pem panel:/data/certs/fullchain.pem
    docker compose cp -L /etc/letsencrypt/live/mail.example.com/privkey.pem panel:/data/certs/privkey.pem
-   docker compose restart panel   # izinleri düzeltir; Postfix/Dovecot yeni sertifikayı yükler
+   docker compose restart panel   # fixes permissions; Postfix/Dovecot load the new certificate
    ```
 
-   certbot sertifikayı yeniledikçe bu adımları tekrarlayın (ör. certbot'un
-   `--deploy-hook`'unda).
+   Repeat these steps whenever certbot renews the certificate (e.g. in certbot's
+   `--deploy-hook`).
 
-İkisi de yoksa posta sunucularının başlayabilmesi için kendinden imzalı
-sertifika kullanılır; panel bu durumda süper yöneticilere ana sayfada ve
-Ayarlar'da büyük bir uyarı gösterir.
+If neither is present, a self-signed certificate is used so that the mail servers can
+start; in that case the panel shows super admins a prominent warning on the home page
+and in Settings.
 
-## İşletim
+## Operations
 
-Panelin günlük işletim sayfaları (aksi yazmıyorsa yalnızca süper yönetici):
+The panel's pages for day-to-day operation (super admin only unless stated otherwise):
 
-| Sayfa | Ne var |
+| Page | What is there |
 |---|---|
-| `/queue` | Postfix'in posta kuyruğu: gönderen, alıcılar, boyut, bekleme nedeni. **Kuyruğu işle** hepsini yeniden dener; satırdaki düğmeler bir postayı siler ya da yeniden kuyruğa alır. |
-| `/logs` | Postfix ya da Dovecot günlüğünün son satırları (en fazla 2000), düz metin aramayla. |
-| `/resources` | Domain başına posta kutusu sayısı, ayrılan ve kullanılan kota; panelin bellek kullanımı ve sürümü. |
-| `/security` | Kaba kuvvet korumasının engelleri (adres ya da ağ geçidi üzerinden hesap) ve izin listesi; engeli kaldırma (yukarıda: [Kaba kuvvet koruması](#kaba-kuvvet-koruması)). |
-| `/account` | Her yönetici için: şifre değiştirme, **iki adımlı doğrulama** (`/account/2fa`, kurtarma kodları) ve **API anahtarları** (oluşturma ve silme; anahtar yalnızca oluşturulurken bir kez gösterilir). |
-| `/me` | Posta kutusu kullanıcıları için (yönetici değil): kendi adres ve şifreleriyle girip şifre, yönlendirme (en fazla 5 adres) ve otomatik yanıt ayarlar. |
+| `/queue` | Postfix's mail queue: sender, recipients, size, reason for waiting. **Kuyruğu işle** (Process queue) retries everything; the buttons on a row delete or requeue a single message. |
+| `/logs` | The last lines of the Postfix or Dovecot log (at most 2000), with plain-text search. |
+| `/resources` | Mailbox count, allocated and used quota per domain; the panel's memory usage and version. |
+| `/security` | Brute-force protection blocks (addresses, or accounts through the gateway) and the allowlist; removing blocks (above: [Brute-force protection](#brute-force-protection)). |
+| `/account` | For every admin: changing the password, **two-factor authentication** (`/account/2fa`, recovery codes) and **API keys** (create and delete; a key is shown only once, when it is created). |
+| `/me` | For mailbox users (not admins): they log in with their own address and password and manage their password, forwarding (at most 5 addresses) and auto-reply. |
 
-Sunucuda, panel konteynerinin içinde:
+On the server, inside the panel container:
 
 ```sh
-docker compose exec panel mailbaa guard list                 # etkin engeller
-docker compose exec panel mailbaa guard unblock <adres|hesap|all>
-docker compose exec panel mailbaa health                     # panel hazır mı (çıkış kodu)
-scripts/mailbaa admin reset-2fa <kullanıcı>                  # 2FA kurtarma
+docker compose exec panel mailbaa guard list                 # active blocks
+docker compose exec panel mailbaa guard unblock <address|account|all>
+docker compose exec panel mailbaa health                     # is the panel ready (exit code)
+scripts/mailbaa admin reset-2fa <user>                       # 2FA recovery
 ```
 
-## Veri ve yedek
+## Data and backups
 
-Veriler Docker volume'larında durur:
+Data lives in Docker volumes:
 
-| Volume | İçindekiler |
+| Volume | Contents |
 |---|---|
-| `mb-panel` | Panelin kendi veritabanı (yöneticiler, oturumlar, ayarlar, **DKIM özel anahtarları**, şifreli Cloudflare token'ları ve relay şifresi) ve `secret.key` (bunları şifreleyen anahtar). |
-| `mb-db` | Posta veritabanı: domainler, posta kutuları, takma adlar. |
-| `mb-vmail` | Maillerin kendisi. |
-| `mb-dkim` | Rspamd'nin imzalarken okuduğu DKIM anahtar kopyaları (panel açılışta `mb-panel`'den yeniden yazar). |
-| `mb-certs` | TLS sertifikaları. |
-| `mb-agent` | İç ajan token'ı, kaba kuvvet korumasının token'ları, relay ayarı (`relay/relay.json`), Dovecot ana kullanıcı şifresi. |
-| `mb-backup` | Panelin zamanlanmış yedekleri ve `scripts/mailbaa backup` için ara kopyalar (yalnızca panel bağlar). |
-| `mb-postfix`, `mb-redis`, `mb-rspamd` | Posta kuyruğu ve geçici/öğrenme verileri. |
+| `mb-panel` | The panel's own database (admins, sessions, settings, **DKIM private keys**, encrypted Cloudflare tokens and relay password) and `secret.key` (the key that encrypts them). |
+| `mb-db` | The mail database: domains, mailboxes, aliases. |
+| `mb-vmail` | The mail itself. |
+| `mb-dkim` | Copies of the DKIM keys that Rspamd reads when signing (the panel rewrites them from `mb-panel` at startup). |
+| `mb-certs` | TLS certificates. |
+| `mb-agent` | Internal agent token, brute-force protection tokens, relay configuration (`relay/relay.json`), Dovecot master user password. |
+| `mb-backup` | The panel's scheduled backups and intermediate copies for `scripts/mailbaa backup` (mounted only by the panel). |
+| `mb-postfix`, `mb-redis`, `mb-rspamd` | Mail queue and temporary/learned data. |
 
-### Tam yedek (sunucuda)
+### Full backup (on the server)
 
 ```sh
-scripts/mailbaa backup                # ./backups/mailbaa-<UTC zaman>.tar.gz (0600)
-scripts/mailbaa backup --with-queue   # posta kuyruğu (mb-postfix) da dahil
-scripts/mailbaa backup --keep 7       # sonra ./backups'ta en yeni 7 arşiv kalır
+scripts/mailbaa backup                # ./backups/mailbaa-<UTC time>.tar.gz (0600)
+scripts/mailbaa backup --with-queue   # includes the mail queue (mb-postfix)
+scripts/mailbaa backup --keep 7       # then the newest 7 archives stay in ./backups
 ```
 
-Elle alınan yedeklerde `--keep` verilmezse hiçbir arşiv silinmez;
-`scripts/mailbaa update`'in aldığı yedekler en yeni 3 arşivi bırakır. Silme
-yalnızca yedek başarıyla yazıldıktan sonra yapılır ve yalnızca
-`./backups/mailbaa-*.tar.gz` dosyalarına dokunur. Yedekten önce betik
-volume'ların boyutunu ölçer (`du`); `./backups`'ın bulunduğu diskte bunun
-yaklaşık iki katı boş yer yoksa hiçbir şey yazmadan durur.
+For backups taken by hand, no archive is deleted unless `--keep` is given; backups taken
+by `scripts/mailbaa update` leave the newest 3 archives. Deletion happens only after the
+backup has been written successfully, and touches only `./backups/mailbaa-*.tar.gz`
+files. Before the backup, the script measures the size of the volumes (`du`); if the disk
+holding `./backups` does not have about twice that much free space, it stops without
+writing anything.
 
-Her gece yedek için root'un crontab'ına (`sudo crontab -e`), proje klasörünü
-kendi yolunuzla değiştirerek:
+For a nightly backup, add this to root's crontab (`sudo crontab -e`), replacing the
+project folder with your own path:
 
 ```sh
 30 3 * * * cd /opt/mailbaa && scripts/mailbaa backup --keep 7 >>/var/log/mailbaa-backup.log 2>&1
 ```
 
-Yığın çalışırken alınabilir. Veritabanları canlı dosyalardan değil, panelin
-`VACUUM INTO` ile aldığı tutarlı anlık görüntülerden (`mailbaa backup-db`)
-gelir. Arşivde bunlar ve `mb-panel` (`secret.key`), `mb-dkim`, `mb-certs`,
-`mb-agent`, `mb-vmail` bulunur; bir `manifest` (sürüm, zaman, sunucu adı,
-volume'lar) ve her parçanın SHA-256 özeti (`SHA256SUMS`) de vardır. Arşiv
-`secret.key`'i ve tüm postaları içerir: sunucunun dışında güvenli bir yere
-kopyalayın ve orada da gizli tutun.
+It can be taken while the stack is running. The databases come not from the live files
+but from consistent snapshots the panel takes with `VACUUM INTO` (`mailbaa backup-db`).
+The archive contains these plus `mb-panel` (`secret.key`), `mb-dkim`, `mb-certs`,
+`mb-agent` and `mb-vmail`, along with a `manifest` (version, time, server name, volumes)
+and a SHA-256 hash of each part (`SHA256SUMS`). The archive contains `secret.key` and all
+mail: copy it to a safe place outside the server and keep it secret there too.
 
-Yedekte olmayanlar: `mb-redis` (Rspamd'nin Bayes öğrenme verisi ve
-gri listesi) ve `mb-rspamd` (Rspamd'nin önbelleği, panelden çektiği spam
-ayarlarının kopyası), posta kuyruğu da (`--with-queue` verilmezse). Yeni bir
-sunucuya taşıyıp geri yükleyince spam filtresi öğrendiklerini unutur ve
-kullanıcıların Junk'a taşıdıkça yeniden öğrenir; spam ayarları panelden
-yeniden çekilir.
+Not in the backup: `mb-redis` (Rspamd's Bayes training data and greylist) and `mb-rspamd`
+(Rspamd's cache and its copy of the spam settings fetched from the panel), nor the mail
+queue (unless `--with-queue` is given). After moving to a new server and restoring, the
+spam filter forgets what it has learned and learns again as users move mail to Junk; the
+spam settings are fetched from the panel again.
 
-### Geri yükleme
+### Restore
 
 ```sh
 scripts/mailbaa restore backups/mailbaa-20261218T030000Z.tar.gz
 ```
 
-Betik önce arşivi ve özetleri doğrular, sonra onay için sunucu adını yazmanızı
-ister. Ardından yığını durdurur, arşivdeki volume'ların içeriğini silip
-yedektekiyle değiştirir (arşivde olmayan volume'lar olduğu gibi kalır),
-veritabanı anlık görüntülerini yerine koyar ve **bütün** yığını yeniden başlatır
-(Dovecot ana şifreyi yalnızca açılışta okur), sonra panelin açılmasını bekler.
-Yeni bir sunucuya taşımak için: depoyu klonlayın, `.env`'i yazın (ya da
-`install.sh` ile kurun), arşivi kopyalayıp `restore` çalıştırın.
+The script first verifies the archive and the hashes, then asks you to type the server
+name to confirm. It then stops the stack, deletes the contents of the volumes that are in
+the archive and replaces them with those from the backup (volumes not in the archive stay
+as they are), puts the database snapshots in place and restarts the **whole** stack
+(Dovecot reads the master password only at startup), then waits for the panel to come up.
+To move to a new server: clone the repository, write `.env` (or install with
+`install.sh`), copy the archive and run `restore`.
 
-`secret.key` ve panel veritabanı birbirine bağlıdır: panel açılışta
-veritabanındaki bir doğrulama değerini (`key_check`) anahtarla çözer; farklı
-yedeklerden gelmişlerse **başlamaz** ve kayıtlarında
-`secret.key bu panel.db ile eşleşmiyor` hatası görünür. İkisini aynı yedekten
-geri yükleyin.
+`secret.key` and the panel database belong together: at startup the panel uses the key to
+decrypt a check value in the database (`key_check`); if they come from different backups
+it **does not start**, and its logs show the error
+`secret.key bu panel.db ile eşleşmiyor` ("secret.key does not match this panel.db").
+Restore both from the same backup.
 
-### Zamanlanmış yedek (panelden)
+### Scheduled backup (from the panel)
 
-**Ayarlar → Yedek ayarları** (süper yönetici): günlük yedek, saat (sunucu
-saati, **UTC**) ve saklanacak yedek sayısı (varsayılan 7; fazlası en eskiden
-başlayarak silinir). Panel her gün iki veritabanının anlık görüntüsünü,
-`secret.key`'i, DKIM anahtarlarını ve `mb-agent` dosyalarını tek arşive yazar
-(`mb-backup` volume'u, `/data/backups/scheduled`). Sayfada son çalışmanın
-zamanı ve sonucu görünür; **Şimdi yedekle** ile beklemeden alınır. Panel o saatte
-kapalıysa yedek bir sonraki açılışta alınır.
+**Ayarlar → Yedek ayarları** (Settings → Backup settings, super admin): daily backup, hour
+(server time, **UTC**) and the number of backups to keep (default 7; extras are deleted,
+oldest first). Every day the panel writes a snapshot of both databases, `secret.key`, the
+DKIM keys and the `mb-agent` files to a single archive (the `mb-backup` volume,
+`/data/backups/scheduled`). The page shows the time and result of the last run; **Şimdi
+yedekle** (Back up now) takes one without waiting. If the panel is down at that hour, the
+backup is taken at the next startup.
 
-Bu yedekte **mailler (Maildir) yoktur**; mailler için sunucuda
-`scripts/mailbaa backup` kullanın (ör. her gece cron ile). Zamanlanmış
-yedekler aynı sunucunun diskinde durur; dışarı kopyalayın:
+This backup **does not contain mail (Maildir)**; for mail, use `scripts/mailbaa backup` on
+the server (e.g. nightly with cron). Scheduled backups sit on the same server's disk; copy
+them elsewhere:
 
 ```sh
-docker compose cp panel:/data/backups/scheduled ./zamanlanmis-yedekler
+docker compose cp panel:/data/backups/scheduled ./scheduled-backups
 ```
 
-Bu arşivler de `scripts/mailbaa restore` ile geri yüklenir (yalnızca
-veritabanları, anahtarlar, DKIM ve ajan dosyaları; mailler olduğu gibi kalır).
+These archives are also restored with `scripts/mailbaa restore` (only the databases, keys,
+DKIM and agent files; mail stays as it is).
 
-Veritabanı ikiye bölünmeden önceki bir geliştirme kurulumunuz varsa volume'ları
-silip yeniden oluşturun (bütün veriler silinir):
+If you have a development installation from before the database was split in two, delete
+and recreate the volumes (all data is deleted):
 
 ```sh
 docker compose down -v
 ```
 
-## Konteyner imajları (CI)
+## Container images (CI)
 
-`.github/workflows/images.yml`: `v*` etiketlerinde (ve elle çalıştırıldığında)
-önce `go vet` ve `go test`, sonra panel, postfix, dovecot, rspamd ve unbound
-imajlarını `linux/amd64` ve `linux/arm64` için derler. Etiketlerde
-`ghcr.io/<sahip>/mailbaa-<servis>` adıyla sürüm etiketleriyle (`v1.2.3` → `v1.2.3`,
-`1.2.3`, `1.2`, `latest`) GHCR'a gönderir; elle çalıştırmada yalnızca derler.
+`.github/workflows/images.yml`: on `v*` tags (and when run manually), it first runs `go vet`
+and `go test`, then builds the panel, postfix, dovecot, rspamd and unbound images for
+`linux/amd64` and `linux/arm64`. On tags, it pushes them to GHCR as
+`ghcr.io/<owner>/mailbaa-<service>` with version tags (`v1.2.3` → `v1.2.3`, `1.2.3`, `1.2`,
+`latest`); a manual run only builds.
 
-## Bilinen sınırlar
+## Known limitations
 
-- Posta kutusu kullanıcıları `https://<sunucu>/me` adresinden kendi
-  adresleri ve şifreleriyle girip şifrelerini, yönlendirmelerini ve otomatik
-  yanıtlarını (tarih aralıklı, her gönderene günde en fazla bir yanıt)
-  yönetir. Kendi Sieve filtrelerini yazamazlar: ManageSieve portu (4190)
-  dışarı açılmaz; panel kullanıcının `mailbaa` betiğini Dovecot'un ana
-  kullanıcısıyla (yalnızca panelin adresinden ve yalnızca ManageSieve için)
-  yazar. Otomatik yanıtlar Postfix'in iç `10025` portundan çıkar (yalnızca
-  Dovecot kullanabilir) ve DKIM ile imzalanır.
-- Silinen bir posta kutusunun mailleri hemen yok olmaz: Dovecot'un iç ajanı
-  Maildir'i `mb-vmail` içindeki `.trash` klasörüne taşır ve 7 gün sonra
-  kalıcı olarak siler. Aynı adres yeniden açılırsa boş bir kutuyla başlar;
-  eski mailler 7 gün boyunca sunucuda (`/var/vmail/.trash`, Dovecot
-  konteyneri) elle geri alınabilir. Ajan o an ulaşılamazsa kutu yine silinir,
-  mailler eski yerinde kalır ve panel bir uyarı gösterir; bu durumda aynı
-  adresi yeniden açmadan önce o klasörü sunucuda kaldırın.
+- Mailbox users log in at `https://<server>/me` with their own address and password and
+  manage their password, forwarding and auto-reply (with a date range, at most one reply
+  per sender per day). They cannot write their own Sieve filters: the ManageSieve port
+  (4190) is not exposed; the panel writes the user's `mailbaa` script with Dovecot's
+  master user (only from the panel's address and only for ManageSieve). Auto-replies leave
+  through Postfix's internal port `10025` (usable only by Dovecot) and are signed with
+  DKIM.
+- The mail of a deleted mailbox does not disappear at once: Dovecot's internal agent moves
+  the Maildir to the `.trash` folder inside `mb-vmail` and deletes it permanently after 7
+  days. If the same address is created again, it starts with an empty mailbox; the old mail
+  can be recovered by hand on the server for 7 days (`/var/vmail/.trash`, Dovecot
+  container). If the agent cannot be reached at that moment, the mailbox is still deleted,
+  the mail stays in its old place and the panel shows a warning; in that case, remove that
+  folder on the server before creating the same address again.
