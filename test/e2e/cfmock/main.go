@@ -11,7 +11,9 @@
 //	PUT    /zones/{zone}/dns_records/{id}
 //	DELETE /zones/{zone}/dns_records/{id}
 //
-// plus GET /_dump (no auth): a JSON array of every record, for assertions.
+// plus, without auth, GET /_dump (a JSON array of every record) and
+// GET /_requests (every POST/PUT body as sent), for assertions. TXT content
+// is stored and returned quoted, like Cloudflare does.
 // Seed: zone ornek.test (id z1) with TXT ornek.test "v=spf1 include:_spf.example.net ~all".
 package main
 
@@ -19,6 +21,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -61,7 +64,7 @@ type input struct {
 	Type     string   `json:"type"`
 	Name     string   `json:"name"`
 	Content  string   `json:"content"`
-	TTL      int      `json:"ttl"`
+	TTL      *int     `json:"ttl"`
 	Proxied  *bool    `json:"proxied"`
 	Priority *uint16  `json:"priority"`
 	Data     *srvData `json:"data"`
@@ -71,10 +74,11 @@ type input struct {
 type zone struct{ ID, Name string }
 
 type mock struct {
-	mu      sync.Mutex
-	zones   []zone
-	records map[string]*record
-	next    int
+	mu       sync.Mutex
+	zones    []zone
+	records  map[string]*record
+	next     int
+	requests []loggedRequest // every POST/PUT body, in order
 }
 
 func norm(s string) string { return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".") }
@@ -153,10 +157,12 @@ func build(z zone, in input) (*record, *cfErr) {
 	if name != z.Name && !strings.HasSuffix(name, "."+z.Name) {
 		return nil, &cfErr{9005, "Record name is not in the zone"}
 	}
-	rec := &record{ZoneID: z.ID, ZoneName: z.Name, Name: name, Type: typ, TTL: in.TTL, Content: in.Content}
-	if rec.TTL == 0 {
-		rec.TTL = 1
+	// Like Cloudflare: ttl is 1 (auto) or 30..86400. Unlike Cloudflare, a
+	// missing ttl is refused too, so the test catches a client omitting it.
+	if in.TTL == nil || !(*in.TTL == 1 || (*in.TTL >= 30 && *in.TTL <= 86400)) {
+		return nil, &cfErr{9021, "Invalid TTL. Must be between 30 and 86400 seconds, or 1 for Automatic."}
 	}
+	rec := &record{ZoneID: z.ID, ZoneName: z.Name, Name: name, Type: typ, TTL: *in.TTL, Content: in.Content}
 	if in.Comment != "" {
 		c := in.Comment
 		rec.Comment = &c
@@ -186,6 +192,9 @@ func build(z zone, in input) (*record, *cfErr) {
 		p := d.Priority
 		rec.Priority = &p
 		rec.Content = fmt.Sprintf("%d %d %s", d.Weight, d.Port, d.Target)
+	}
+	if typ == "TXT" {
+		rec.Content = quoteTXT(rec.Content)
 	}
 	if rec.Content == "" {
 		return nil, &cfErr{9007, "Content is required"}
@@ -239,10 +248,41 @@ func authorized(r *http.Request) bool {
 	return r.Header.Get("Authorization") == "Bearer "+validToken
 }
 
-func decode(w http.ResponseWriter, r *http.Request) (input, bool) {
+// decode reads a POST/PUT body and records it raw for GET /_requests.
+func (m *mock) decode(w http.ResponseWriter, r *http.Request) (input, bool) {
 	var in input
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	return in, dec.Decode(&in) == nil
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		return in, false
+	}
+	body := json.RawMessage(raw)
+	if !json.Valid(raw) {
+		body, _ = json.Marshal(string(raw))
+	}
+	m.requests = append(m.requests, loggedRequest{Method: r.Method, Path: r.URL.Path, Body: body})
+	return in, json.Unmarshal(raw, &in) == nil
+}
+
+type loggedRequest struct {
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Body   json.RawMessage `json:"body"`
+}
+
+// quoteTXT returns TXT content the way Cloudflare returns it: quoted, split
+// into strings of at most 255 bytes. Already quoted content is kept.
+func quoteTXT(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		return s
+	}
+	var parts []string
+	for len(s) > 0 {
+		n := min(len(s), 255)
+		c := strings.ReplaceAll(strings.ReplaceAll(s[:n], `\`, `\\`), `"`, `\"`)
+		parts = append(parts, `"`+c+`"`)
+		s = s[n:]
+	}
+	return strings.Join(parts, " ")
 }
 
 func (m *mock) routes() *http.ServeMux {
@@ -298,7 +338,7 @@ func (m *mock) routes() *http.ServeMux {
 			fail(w, http.StatusNotFound, 7003, "Could not route to /zones, perhaps your object identifier is invalid?")
 			return
 		}
-		in, good := decode(w, r)
+		in, good := m.decode(w, r)
 		if !good {
 			fail(w, http.StatusBadRequest, 9207, "Request body is invalid.")
 			return
@@ -323,7 +363,7 @@ func (m *mock) routes() *http.ServeMux {
 			fail(w, http.StatusNotFound, 81044, "Record does not exist.")
 			return
 		}
-		in, good := decode(w, r)
+		in, good := m.decode(w, r)
 		if !good {
 			fail(w, http.StatusBadRequest, 9207, "Request body is invalid.")
 			return
@@ -361,6 +401,16 @@ func (m *mock) routes() *http.ServeMux {
 		writeJSON(w, http.StatusOK, m.sorted(func(*record) bool { return true }))
 	})
 
+	mux.HandleFunc("GET /_requests", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		reqs := m.requests
+		if reqs == nil {
+			reqs = []loggedRequest{}
+		}
+		writeJSON(w, http.StatusOK, reqs)
+	})
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("unhandled %s %s", r.Method, r.URL.Path)
 		fail(w, http.StatusNotFound, 7000, "No route for that URI")
@@ -371,7 +421,7 @@ func (m *mock) routes() *http.ServeMux {
 func newMock() *mock {
 	m := &mock{zones: []zone{{ID: "z1", Name: "ornek.test"}}, records: map[string]*record{}}
 	m.add(&record{ZoneID: "z1", ZoneName: "ornek.test", Name: "ornek.test", Type: "TXT",
-		Content: "v=spf1 include:_spf.example.net ~all", TTL: 1})
+		Content: quoteTXT("v=spf1 include:_spf.example.net ~all"), TTL: 1})
 	return m
 }
 
