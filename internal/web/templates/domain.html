@@ -1,58 +1,95 @@
 {{define "title"}}{{.Data.Domain.DisplayName}}{{end}}
 {{define "content"}}
 {{$d := .Data.Domain}}{{$f := .Data.Settings}}
-<p><a href="/">{{t .Lang "common.back_domains"}}</a></p>
-<h1>{{$d.DisplayName}}</h1>
-{{with .Data.Error}}<p class="error" role="alert">{{if $.Data.ErrorArg}}{{t $.Lang . $.Data.ErrorArg}}{{else}}{{t $.Lang .}}{{end}}</p>{{end}}
-{{with .Data.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
+<div class="page-header">
+  <div>
+    <p class="crumb"><a href="/domains">{{t .Lang "common.back_domains"}}</a></p>
+    <h1>{{$d.DisplayName}}</h1>
+    <div class="page-meta">
+      {{if $d.Active}}<span class="badge badge-ok">{{t .Lang "common.active"}}</span>{{else}}<span class="badge badge-none">{{t .Lang "common.inactive"}}</span>{{end}}
+      {{with .Data.Check}}<a class="badge badge-{{.Worst}}" href="#dns-check">{{t $.Lang "check.title"}}: {{t $.Lang (printf "check.status.%s" .Worst)}}</a>{{end}}
+    </div>
+  </div>
+</div>
+{{with .Data.Error}}<p class="alert alert-error" role="alert">{{if $.Data.ErrorArg}}{{t $.Lang . $.Data.ErrorArg}}{{else}}{{t $.Lang .}}{{end}}</p>{{end}}
+{{with .Data.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
 
-<section>
-  <h2>{{t .Lang "domain.mailboxes"}}</h2>
-  {{with .Data.UsageErr}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
+<div class="with-toc">
+<nav class="toc" aria-labelledby="toc-h">
+  <p class="toc-title" id="toc-h">{{t .Lang "common.on_this_page"}}</p>
+  <ul>
+    <li><a href="#mailboxes">{{t .Lang "domain.mailboxes"}}</a></li>
+    <li><a href="#aliases">{{t .Lang "domain.aliases"}}</a></li>
+    <li><a href="#dns">{{t .Lang "dns.title"}}</a></li>
+    <li><a href="#dns-check">{{t .Lang "check.title"}}</a></li>
+    <li><a href="#dkim">{{t .Lang "dkim.title"}}</a></li>
+    <li><a href="#settings">{{t .Lang "domain.toc_settings"}}</a></li>
+    {{if .Data.CanDelete}}<li><a class="toc-danger" href="#danger">{{t .Lang "common.danger_zone"}}</a></li>{{end}}
+  </ul>
+</nav>
+<div class="stack">
+
+<section class="card" id="mailboxes" aria-labelledby="mailboxes-h">
+  <div class="card-header"><h2 id="mailboxes-h">{{t .Lang "domain.mailboxes"}}{{with .Data.Mailboxes}}<span class="count">{{len .}}</span>{{end}}</h2></div>
+  {{with .Data.UsageErr}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
   {{if .Data.Mailboxes}}
-  <div class="table-wrap"><table>
-    <thead><tr><th>{{t .Lang "mailbox.address"}}</th><th>{{t .Lang "mailbox.display_name"}}</th><th>{{t .Lang "mailbox.quota"}}</th><th>{{t .Lang "mailbox.usage"}}</th><th>{{t .Lang "common.status"}}</th><th></th></tr></thead>
+  <div class="table-wrap"><table class="data cards-sm">
+    <thead><tr><th scope="col">{{t .Lang "mailbox.address"}}</th><th scope="col">{{t .Lang "mailbox.display_name"}}</th><th scope="col" class="num">{{t .Lang "mailbox.quota"}}</th><th scope="col" class="num">{{t .Lang "mailbox.usage"}}</th><th scope="col">{{t .Lang "common.status"}}</th><th scope="col" class="actions"><span class="sr-only">{{t .Lang "clientsetup.apple_profile"}}</span></th></tr></thead>
     <tbody>
     {{range .Data.Mailboxes}}
     <tr>
       <td><a href="/mailboxes/{{.ID}}">{{uaddr .Address}}</a></td>
-      <td>{{.DisplayName}}</td>
-      <td>{{mib .Quota}} MiB</td>
-      <td>{{$.Data.Used .Address}}</td>
-      <td>{{if .Active}}{{t $.Lang "common.active"}}{{else}}{{t $.Lang "common.inactive"}}{{end}}</td>
-      <td>{{if and .Active $d.Active}}<a href="/mobileconfig?email={{.Address}}" download>{{t $.Lang "clientsetup.apple_profile"}}</a>{{end}}</td>
+      <td data-label="{{t $.Lang "mailbox.display_name"}}">{{.DisplayName}}</td>
+      <td class="num" data-label="{{t $.Lang "mailbox.quota"}}">{{mib .Quota}} MiB</td>
+      <td class="num" data-label="{{t $.Lang "mailbox.usage"}}">{{$.Data.Used .Address}}</td>
+      <td>{{if .Active}}<span class="badge badge-ok">{{t $.Lang "common.active"}}</span>{{else}}<span class="badge badge-none">{{t $.Lang "common.inactive"}}</span>{{end}}</td>
+      <td class="actions">{{if and .Active $d.Active}}<a class="btn btn-secondary btn-sm" href="/mobileconfig?email={{.Address}}" download>{{t $.Lang "clientsetup.apple_profile"}}</a>{{end}}</td>
     </tr>
     {{end}}
     </tbody>
   </table></div>
-  {{else}}<p class="muted">{{t .Lang "domain.no_mailboxes"}}</p>{{end}}
+  {{else}}<div class="empty"><p>{{t .Lang "domain.no_mailboxes"}}</p></div>{{end}}
   {{$m := .Data.MailboxForm}}
-  <form method="post" action="/domains/{{$d.ID}}/mailboxes" class="grid">
-    <h3>{{t .Lang "mailbox.new"}}</h3>
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="mb_local">{{t .Lang "mailbox.local_part"}}</label>
-    <span class="addr"><input id="mb_local" name="local_part" value="{{$m.Get "local_part"}}" required> @{{$d.DisplayName}}</span>
-    <label for="mb_password">{{t .Lang "mailbox.password"}}</label>
-    <input id="mb_password" name="password" type="password" autocomplete="new-password" minlength="8" required>
-    <label for="mb_display">{{t .Lang "mailbox.display_name"}}</label>
-    <input id="mb_display" name="display_name" value="{{$m.Get "display_name"}}">
-    <label for="mb_quota">{{t .Lang "mailbox.quota_mib"}}</label>
-    <input id="mb_quota" name="quota" inputmode="numeric" value="{{$m.Get "quota"}}" placeholder="{{mib $d.DefaultQuota}}">
-    <button type="submit">{{t .Lang "mailbox.create"}}</button>
-  </form>
+  <details class="add-form" id="new-mailbox"{{if $m}} open{{end}}>
+    <summary>{{template "icon" "plus"}}<span>{{t .Lang "mailbox.new"}}</span></summary>
+    <div class="card-body">
+      <form method="post" action="/domains/{{$d.ID}}/mailboxes" class="form-wide">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="fields">
+          <div class="field wide">
+            <label for="mb_local">{{t .Lang "mailbox.local_part"}}</label>
+            <span class="addr"><input id="mb_local" name="local_part" value="{{$m.Get "local_part"}}" required> @{{$d.DisplayName}}</span>
+          </div>
+          <div class="field">
+            <label for="mb_display">{{t .Lang "mailbox.display_name"}}</label>
+            <input id="mb_display" name="display_name" value="{{$m.Get "display_name"}}">
+          </div>
+          <div class="field">
+            <label for="mb_password">{{t .Lang "mailbox.password"}}</label>
+            <input id="mb_password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+          </div>
+          <div class="field wide">
+            <label for="mb_quota">{{t .Lang "mailbox.quota_mib"}}</label>
+            <input id="mb_quota" name="quota" inputmode="numeric" value="{{$m.Get "quota"}}" placeholder="{{mib $d.DefaultQuota}}">
+          </div>
+        </div>
+        <div class="form-actions"><button type="submit">{{t .Lang "mailbox.create"}}</button></div>
+      </form>
+    </div>
+  </details>
 </section>
 
-<section>
-  <h2>{{t .Lang "domain.aliases"}}</h2>
+<section class="card" id="aliases" aria-labelledby="aliases-h">
+  <div class="card-header"><h2 id="aliases-h">{{t .Lang "domain.aliases"}}{{with .Data.Aliases}}<span class="count">{{len .}}</span>{{end}}</h2></div>
   {{if .Data.Aliases}}
-  <div class="table-wrap"><table>
-    <thead><tr><th>{{t .Lang "alias.source"}}</th><th>{{t .Lang "alias.targets"}}</th><th></th></tr></thead>
+  <div class="table-wrap"><table class="data cards-sm">
+    <thead><tr><th scope="col">{{t .Lang "alias.source"}}</th><th scope="col">{{t .Lang "alias.targets"}}</th><th scope="col" class="actions"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
     <tbody>
     {{range .Data.Aliases}}
     <tr>
-      <td>{{if eq (printf "%.1s" .Source) "@"}}{{t $.Lang "alias.catch_all"}} ({{uaddr .Source}}){{else}}{{uaddr .Source}}{{end}}</td>
-      <td>{{range $i, $g := .Goto}}{{if $i}}, {{end}}{{uaddr $g}}{{end}}</td>
-      <td>
+      <td class="wrap-cell">{{if eq (printf "%.1s" .Source) "@"}}{{t $.Lang "alias.catch_all"}} ({{uaddr .Source}}){{else}}{{uaddr .Source}}{{end}}</td>
+      <td class="wrap-cell" data-label="{{t $.Lang "alias.targets"}}">{{range $i, $g := .Goto}}{{if $i}}, {{end}}{{uaddr $g}}{{end}}</td>
+      <td class="actions">
         <form method="post" action="/aliases/{{.ID}}/delete" class="inline">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
@@ -62,177 +99,239 @@
     {{end}}
     </tbody>
   </table></div>
-  {{else}}<p class="muted">{{t .Lang "domain.no_aliases"}}</p>{{end}}
+  {{else}}<div class="empty"><p>{{t .Lang "domain.no_aliases"}}</p></div>{{end}}
   {{$a := .Data.AliasForm}}
-  <form method="post" action="/domains/{{$d.ID}}/aliases" class="grid">
-    <h3>{{t .Lang "alias.new"}}</h3>
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="al_local">{{t .Lang "alias.local_part"}}</label>
-    <span class="addr"><input id="al_local" name="local_part" value="{{$a.Get "local_part"}}"> @{{$d.DisplayName}}</span>
-    <p class="muted">{{t .Lang "alias.catch_all_hint"}}</p>
-    <label for="al_targets">{{t .Lang "alias.targets"}}</label>
-    <textarea id="al_targets" name="targets" rows="3" required>{{$a.Get "targets"}}</textarea>
-    <button type="submit">{{t .Lang "alias.create"}}</button>
-  </form>
-</section>
-
-<section>
-  <h2>{{t .Lang "domain.domain_aliases"}}</h2>
-  {{if .Data.DomainAliases}}
-  <ul class="plain">
-  {{range .Data.DomainAliases}}
-    <li>{{.DisplayName}}
-      <form method="post" action="/domain-aliases/{{.ID}}/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
+  <details class="add-form" id="new-alias"{{if $a}} open{{end}}>
+    <summary>{{template "icon" "plus"}}<span>{{t .Lang "alias.new"}}</span></summary>
+    <div class="card-body">
+      <form method="post" action="/domains/{{$d.ID}}/aliases" class="form-wide">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="field">
+          <label for="al_local">{{t .Lang "alias.local_part"}}</label>
+          <span class="addr"><input id="al_local" name="local_part" value="{{$a.Get "local_part"}}" aria-describedby="al_local_help"> @{{$d.DisplayName}}</span>
+          <span class="field-help" id="al_local_help">{{t .Lang "alias.catch_all_hint"}}</span>
+        </div>
+        <div class="field">
+          <label for="al_targets">{{t .Lang "alias.targets"}}</label>
+          <textarea id="al_targets" name="targets" rows="3" required>{{$a.Get "targets"}}</textarea>
+        </div>
+        <div class="form-actions"><button type="submit">{{t .Lang "alias.create"}}</button></div>
       </form>
-    </li>
-  {{end}}
-  </ul>
-  {{else}}<p class="muted">{{t .Lang "domain.no_domain_aliases"}}</p>{{end}}
+    </div>
+  </details>
+</section>
+
+<section class="card" id="domain-aliases" aria-labelledby="domain-aliases-h">
+  <div class="card-header"><h2 id="domain-aliases-h">{{t .Lang "domain.domain_aliases"}}{{with .Data.DomainAliases}}<span class="count">{{len .}}</span>{{end}}</h2></div>
+  {{if .Data.DomainAliases}}
+  <div class="table-wrap"><table class="data">
+    <tbody>
+    {{range .Data.DomainAliases}}
+    <tr>
+      <td class="wrap-cell">{{.DisplayName}}</td>
+      <td class="actions">
+        <form method="post" action="/domain-aliases/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<div class="empty"><p>{{t .Lang "domain.no_domain_aliases"}}</p></div>{{end}}
   {{if .Data.CanDelete}}
-  <form method="post" action="/domains/{{$d.ID}}/domain-aliases" class="grid">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="da_name">{{t .Lang "domain_alias.name"}}</label>
-    <input id="da_name" name="name" value="{{.Data.DomainAliasForm.Get "name"}}" required>
-    <button type="submit">{{t .Lang "domain_alias.create"}}</button>
-  </form>
+  <details class="add-form" id="new-domain-alias"{{if .Data.DomainAliasForm}} open{{end}}>
+    <summary>{{template "icon" "plus"}}<span>{{t .Lang "domain_alias.new"}}</span></summary>
+    <div class="card-body">
+      <form method="post" action="/domains/{{$d.ID}}/domain-aliases" class="form-narrow">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="field">
+          <label for="da_name">{{t .Lang "domain_alias.name"}}</label>
+          <input id="da_name" name="name" value="{{.Data.DomainAliasForm.Get "name"}}" required>
+        </div>
+        <div class="form-actions"><button type="submit">{{t .Lang "domain_alias.create"}}</button></div>
+      </form>
+    </div>
+  </details>
   {{end}}
 </section>
 
-<section>
-  <h2>{{t .Lang "dns.title"}}</h2>
-  <p class="muted">{{t .Lang "dns.intro"}}</p>
-  <p><a class="button" href="/domains/{{$d.ID}}/dns">{{t .Lang "dns.wizard_link"}}</a></p>
-  {{if .Data.HostnameMissing}}<p class="warn">{{t .Lang "dns.hostname_missing"}}</p>{{end}}
-  {{if .Data.DKIMMissing}}<p class="warn">{{t .Lang "dns.dkim_missing"}}</p>{{end}}
+<section class="card" id="dns" aria-labelledby="dns-h">
+  <div class="card-header">
+    <div><h2 id="dns-h">{{t .Lang "dns.title"}}</h2><p>{{t .Lang "dns.intro"}}</p></div>
+    <div class="card-header-actions"><a class="btn btn-secondary btn-sm" href="/domains/{{$d.ID}}/dns">{{t .Lang "dns.wizard_link"}}</a></div>
+  </div>
+  {{if .Data.HostnameMissing}}<p class="alert alert-warn">{{t .Lang "dns.hostname_missing"}}</p>{{end}}
+  {{if .Data.DKIMMissing}}<p class="alert alert-warn">{{t .Lang "dns.dkim_missing"}}</p>{{end}}
   <div class="table-wrap"><table class="dns">
-    <thead><tr><th>{{t .Lang "dns.name"}}</th><th>{{t .Lang "dns.type"}}</th><th>{{t .Lang "dns.value"}}</th></tr></thead>
+    <thead><tr><th scope="col">{{t .Lang "dns.name"}}</th><th scope="col">{{t .Lang "dns.type"}}</th><th scope="col">{{t .Lang "dns.value"}}</th></tr></thead>
     <tbody>
     {{range .Data.DNS}}
     <tr><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td><code class="wrap">{{.Value}}</code></td></tr>
     {{end}}
     </tbody>
   </table></div>
+  <div class="card-body">
+    <h3>{{t .Lang "clientsetup.title"}}</h3>
+    <p>{{t .Lang "clientsetup.auto"}} <code>autoconfig.{{$d.Name}}</code>, <code>autodiscover.{{$d.Name}}</code></p>
+    <p class="muted">{{t .Lang "clientsetup.apple"}}</p>
+  </div>
 </section>
 
-<section id="dkim">
-  <h2>{{t .Lang "dkim.title"}}</h2>
+<section class="card" id="dns-check" aria-labelledby="dns-check-h">
+  <div class="card-header">
+    <div><h2 id="dns-check-h">{{t .Lang "check.title"}}</h2><p>{{t .Lang "check.intro"}}</p></div>
+    <div class="card-header-actions">
+      <form method="post" action="/domains/{{$d.ID}}/dns/check" class="inline">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button type="submit" class="btn-secondary btn-sm">{{t .Lang "check.button"}}</button>
+      </form>
+    </div>
+  </div>
+  <div class="card-body">
+  {{with .Data.Check}}{{template "checkreport" .}}{{else}}<p><span class="badge badge-none">{{t .Lang "check.status.none"}}</span></p>{{end}}
+  </div>
+</section>
+
+<section class="card" id="dkim" aria-labelledby="dkim-h">
+  <div class="card-header"><h2 id="dkim-h">{{t .Lang "dkim.title"}}</h2></div>
+  <div class="card-body">
   {{with .Data.DKIMPending}}
-  <p>{{t $.Lang "dkim.pending_intro"}}</p>
-  <div class="table-wrap"><table class="dns">
-    <thead><tr><th>{{t $.Lang "dns.name"}}</th><th>{{t $.Lang "dns.type"}}</th><th>{{t $.Lang "dns.value"}}</th></tr></thead>
-    <tbody>
-    {{range .Records}}
-    <tr><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td><code class="wrap">{{.Value}}</code></td></tr>
+    <p>{{t $.Lang "dkim.pending_intro"}}</p>
+    <div class="table-wrap"><table class="dns">
+      <thead><tr><th scope="col">{{t $.Lang "dns.name"}}</th><th scope="col">{{t $.Lang "dns.type"}}</th><th scope="col">{{t $.Lang "dns.value"}}</th></tr></thead>
+      <tbody>
+      {{range .Records}}
+      <tr><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td><code class="wrap">{{.Value}}</code></td></tr>
+      {{end}}
+      </tbody>
+    </table></div>
+    <p class="muted">{{t $.Lang "dkim.pending_wizard"}} <a href="/domains/{{$d.ID}}/dns">{{t $.Lang "dns.wizard_link"}}</a></p>
+    <form method="post" action="/domains/{{$d.ID}}/dkim/activate" class="form-actions">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit">{{t $.Lang "dkim.activate"}}</button>
+    </form>
+  {{else}}
+    <p class="muted">{{t .Lang "dkim.rotate_intro"}}</p>
+    {{if .Data.DKIMMissing}}
+    <form method="post" action="/domains/{{$d.ID}}/dkim/create" class="form-actions">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit">{{t .Lang "dkim.create"}}</button>
+    </form>
+    {{else}}
+    <form method="post" action="/domains/{{$d.ID}}/dkim/rotate" class="form-actions">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="btn-secondary">{{t .Lang "dkim.rotate"}}</button>
+    </form>
     {{end}}
-    </tbody>
-  </table></div>
-  <p class="muted">{{t $.Lang "dkim.pending_wizard"}} <a href="/domains/{{$d.ID}}/dns">{{t $.Lang "dns.wizard_link"}}</a></p>
-  <form method="post" action="/domains/{{$d.ID}}/dkim/activate">
-    <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button type="submit">{{t $.Lang "dkim.activate"}}</button>
-  </form>
-  {{else}}
-  <p class="muted">{{t .Lang "dkim.rotate_intro"}}</p>
-  {{if .Data.DKIMMissing}}
-  <form method="post" action="/domains/{{$d.ID}}/dkim/create">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit">{{t .Lang "dkim.create"}}</button>
-  </form>
-  {{else}}
-  <form method="post" action="/domains/{{$d.ID}}/dkim/rotate">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit">{{t .Lang "dkim.rotate"}}</button>
-  </form>
-  {{end}}
   {{end}}
   {{with .Data.DKIMNoZone}}
-  <p class="warn">{{t $.Lang "dkim.cleanup.no_zone"}} {{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</p>
+    <p class="alert alert-warn">{{t $.Lang "dkim.cleanup.no_zone"}} {{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</p>
   {{end}}
+  </div>
   {{if .Data.DKIMRetired}}
-  <h3>{{t .Lang "dkim.retired_title"}}</h3>
-  <p>{{t .Lang "dkim.retired_note"}}</p>
-  <ul class="plain">
-  {{range .Data.DKIMRetired}}{{range .Names}}<li><code>{{.}}</code> (TXT)</li>{{end}}{{end}}
-  </ul>
-  {{if .Data.Tokens}}
-  <form method="post" action="/domains/{{$d.ID}}/dkim/cleanup" class="grid">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="cleanup_token">{{t .Lang "dns.cf_token"}}</label>
-    <select id="cleanup_token" name="token_id">
-      {{range .Data.Tokens}}<option value="{{.ID}}">{{.Label}} (…{{.Last4}})</option>{{end}}
-    </select>
-    <p class="muted">{{t .Lang "dkim.cleanup_hint"}}</p>
-    <button type="submit" class="danger">{{t .Lang "dkim.cleanup"}}</button>
-  </form>
+  <div class="card-body">
+    <h3>{{t .Lang "dkim.retired_title"}}</h3>
+    <p>{{t .Lang "dkim.retired_note"}}</p>
+    <ul class="plain">
+    {{range .Data.DKIMRetired}}{{range .Names}}<li><code>{{.}}</code> (TXT)</li>{{end}}{{end}}
+    </ul>
+    {{if .Data.Tokens}}
+    <form method="post" action="/domains/{{$d.ID}}/dkim/cleanup" class="form-narrow">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="field">
+        <label for="cleanup_token">{{t .Lang "dns.cf_token"}}</label>
+        <select id="cleanup_token" name="token_id" aria-describedby="cleanup_help">
+          {{range .Data.Tokens}}<option value="{{.ID}}">{{.Label}} (…{{.Last4}})</option>{{end}}
+        </select>
+        <span class="field-help" id="cleanup_help">{{t .Lang "dkim.cleanup_hint"}}</span>
+      </div>
+      <div class="form-actions"><button type="submit" class="danger">{{t .Lang "dkim.cleanup"}}</button></div>
+    </form>
+    {{end}}
+  </div>
   {{end}}
-  {{end}}
 </section>
 
-<section>
-  <h2>{{t .Lang "clientsetup.title"}}</h2>
-  <p>{{t .Lang "clientsetup.auto"}} <code>autoconfig.{{$d.Name}}</code>, <code>autodiscover.{{$d.Name}}</code></p>
-  <p class="muted">{{t .Lang "clientsetup.apple"}}</p>
-</section>
-
-<section id="dns-check">
-  <h2>{{t .Lang "check.title"}}</h2>
-  <p class="muted">{{t .Lang "check.intro"}}</p>
-  {{with .Data.Check}}{{template "checkreport" .}}{{else}}<p><span class="badge badge-none">{{t .Lang "check.status.none"}}</span></p>{{end}}
-  <form method="post" action="/domains/{{$d.ID}}/dns/check">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit">{{t .Lang "check.button"}}</button>
-  </form>
-</section>
-
-<section>
-  <h2>{{t .Lang "domain.settings"}}</h2>
-  <form method="post" action="/domains/{{$d.ID}}" class="grid">
+<section class="card" id="settings" aria-labelledby="settings-h">
+  <div class="card-header"><h2 id="settings-h">{{t .Lang "domain.settings"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/domains/{{$d.ID}}" class="form-wide">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     {{if .Data.CanEditLimits}}
-    <label for="active">{{t .Lang "common.status"}}</label>
-    <select id="active" name="active">
-      <option value="1"{{if $f.Active}} selected{{end}}>{{t .Lang "common.active"}}</option>
-      <option value="0"{{if not $f.Active}} selected{{end}}>{{t .Lang "common.inactive"}}</option>
-    </select>
-    <label for="max_mailboxes">{{t .Lang "domain.max_mailboxes"}}</label>
-    <input id="max_mailboxes" name="max_mailboxes" inputmode="numeric" value="{{$f.MaxMailboxes}}">
-    <label for="max_total_quota">{{t .Lang "domain.max_total_quota"}}</label>
-    <input id="max_total_quota" name="max_total_quota" inputmode="numeric" value="{{$f.MaxTotalQuota}}">
-    <label for="max_mailbox_quota">{{t .Lang "domain.max_mailbox_quota"}}</label>
-    <input id="max_mailbox_quota" name="max_mailbox_quota" inputmode="numeric" value="{{$f.MaxMailboxQuota}}">
-    <label for="send_limit_per_hour">{{t .Lang "domain.send_limit"}}</label>
-    <input id="send_limit_per_hour" name="send_limit_per_hour" inputmode="numeric" value="{{$f.SendLimit}}">
-    <p class="muted">{{t .Lang "domain.zero_unlimited"}}</p>
+    <div class="fields">
+      <div class="field">
+        <label for="active">{{t .Lang "common.status"}}</label>
+        <select id="active" name="active">
+          <option value="1"{{if $f.Active}} selected{{end}}>{{t .Lang "common.active"}}</option>
+          <option value="0"{{if not $f.Active}} selected{{end}}>{{t .Lang "common.inactive"}}</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="max_mailboxes">{{t .Lang "domain.max_mailboxes"}}</label>
+        <input id="max_mailboxes" name="max_mailboxes" inputmode="numeric" value="{{$f.MaxMailboxes}}">
+      </div>
+      <div class="field">
+        <label for="max_total_quota">{{t .Lang "domain.max_total_quota"}}</label>
+        <input id="max_total_quota" name="max_total_quota" inputmode="numeric" value="{{$f.MaxTotalQuota}}">
+      </div>
+      <div class="field">
+        <label for="max_mailbox_quota">{{t .Lang "domain.max_mailbox_quota"}}</label>
+        <input id="max_mailbox_quota" name="max_mailbox_quota" inputmode="numeric" value="{{$f.MaxMailboxQuota}}">
+      </div>
+      <div class="field">
+        <label for="send_limit_per_hour">{{t .Lang "domain.send_limit"}}</label>
+        <input id="send_limit_per_hour" name="send_limit_per_hour" inputmode="numeric" value="{{$f.SendLimit}}">
+      </div>
+      <div class="field">
+        <label for="default_quota">{{t .Lang "domain.default_quota"}}</label>
+        <input id="default_quota" name="default_quota" inputmode="numeric" value="{{$f.DefaultQuota}}">
+      </div>
+      <p class="field-help wide">{{t .Lang "domain.zero_unlimited"}}</p>
+    </div>
     {{else}}
-    <dl class="limits">
+    <dl class="facts">
       <dt>{{t .Lang "common.status"}}</dt><dd>{{if $d.Active}}{{t .Lang "common.active"}}{{else}}{{t .Lang "common.inactive"}}{{end}}</dd>
       <dt>{{t .Lang "domain.max_mailboxes"}}</dt><dd>{{if $d.MaxMailboxes}}{{$d.MaxMailboxes}}{{else}}{{t .Lang "common.unlimited"}}{{end}}</dd>
       <dt>{{t .Lang "domain.max_total_quota"}}</dt><dd>{{if $d.MaxTotalQuota}}{{mib $d.MaxTotalQuota}}{{else}}{{t .Lang "common.unlimited"}}{{end}}</dd>
       <dt>{{t .Lang "domain.max_mailbox_quota"}}</dt><dd>{{if $d.MaxMailboxQuota}}{{mib $d.MaxMailboxQuota}}{{else}}{{t .Lang "common.unlimited"}}{{end}}</dd>
     </dl>
+    <div class="fields form-gap">
+      <div class="field">
+        <label for="default_quota">{{t .Lang "domain.default_quota"}}</label>
+        <input id="default_quota" name="default_quota" inputmode="numeric" value="{{$f.DefaultQuota}}">
+      </div>
+    </div>
     {{end}}
-    <label for="default_quota">{{t .Lang "domain.default_quota"}}</label>
-    <input id="default_quota" name="default_quota" inputmode="numeric" value="{{$f.DefaultQuota}}">
-    <label for="spam_action">{{t .Lang "domain.spam_action"}}</label>
-    <select id="spam_action" name="spam_action">
-      <option value="reject"{{if ne $f.SpamAction "junk"}} selected{{end}}>{{t .Lang "domain.spam_reject"}}</option>
-      <option value="junk"{{if eq $f.SpamAction "junk"}} selected{{end}}>{{t .Lang "domain.spam_junk"}}</option>
-    </select>
-    <p class="muted">{{t .Lang "domain.spam_hint"}}</p>
-    <button type="submit">{{t .Lang "common.save"}}</button>
+    <div class="field form-gap">
+      <label for="spam_action">{{t .Lang "domain.spam_action"}}</label>
+      <select id="spam_action" name="spam_action" aria-describedby="spam_help">
+        <option value="reject"{{if ne $f.SpamAction "junk"}} selected{{end}}>{{t .Lang "domain.spam_reject"}}</option>
+        <option value="junk"{{if eq $f.SpamAction "junk"}} selected{{end}}>{{t .Lang "domain.spam_junk"}}</option>
+      </select>
+      <span class="field-help" id="spam_help">{{t .Lang "domain.spam_hint"}}</span>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
   </form>
+  </div>
 </section>
 
 {{if .Data.CanDelete}}
-<section>
-  <h2>{{t .Lang "domain.delete_title"}}</h2>
-  <p class="muted">{{t .Lang "domain.delete_hint"}}</p>
-  <form method="post" action="/domains/{{$d.ID}}/delete">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit" class="danger">{{t .Lang "domain.delete"}}</button>
-  </form>
+<section class="card danger-zone" id="danger" aria-labelledby="danger-h">
+  <div class="card-header"><h2 id="danger-h">{{t .Lang "common.danger_zone"}}</h2></div>
+  <div class="danger-row">
+    <div>
+      <h3>{{t .Lang "domain.delete_title"}}</h3>
+      <p>{{t .Lang "domain.delete_hint"}}</p>
+    </div>
+    <form method="post" action="/domains/{{$d.ID}}/delete">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="btn btn-danger">{{t .Lang "domain.delete"}}</button>
+    </form>
+  </div>
 </section>
 {{end}}
+</div>
+</div>
 {{end}}

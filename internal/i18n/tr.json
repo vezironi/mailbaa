@@ -42,8 +42,6 @@
   "domains.new": "Domain ekle",
   "domains.col_name": "Domain",
   "domains.col_mailboxes": "Kutular",
-  "domains.col_quota": "Ayrılan kota",
-  "domains.col_status": "Durum",
   "domains.empty": "Henüz yönetebileceğiniz bir domain yok.",
   "domains.col_usage": "Kullanılan / ayrılan",
   "domains.open": "Aç",
@@ -585,5 +583,19 @@
   "backup.unavailable": "Yedek dizini yapılandırılmamış; zamanlanmış yedek bu kurulumda kullanılamıyor.",
   "backup.error.time": "Saat SS:DD biçiminde olmalı (ör. 03:30).",
   "backup.error.keep": "Saklanacak yedek sayısı 1 ile 365 arasında olmalı.",
-  "backup.error.run": "Yedek alınamadı; ayrıntı aşağıda ve panel kayıtlarında."
+  "backup.error.run": "Yedek alınamadı; ayrıntı aşağıda ve panel kayıtlarında.",
+
+  "common.danger_zone": "Tehlikeli bölge",
+  "common.on_this_page": "Bu sayfada",
+  "domain_alias.new": "Yeni domain takma adı",
+  "domain.toc_settings": "Spam ve limitler",
+  "queue.waiting": "Bekleyen postalar",
+  "logs.output": "Günlük çıktısı",
+  "logs.filters": "Günlük filtresi",
+  "resources.by_domain": "Domainlere göre kullanım",
+  "cftokens.list_title": "Kayıtlı token'lar",
+  "apikeys.new": "Yeni API anahtarı",
+  "settings.subpages": "Diğer sunucu ayarları",
+  "dns.preview_card": "Planlanan değişiklikler",
+  "dns.result_card": "Kayıt kayıt sonuç"
 }

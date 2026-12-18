@@ -25,7 +25,8 @@
 {{end}}
 
 {{with .Data.Stats}}
-<dl class="stats" aria-label="{{t $.Lang "overview.stats_label"}}">
+<h2 class="sr-only" id="stats-h">{{t $.Lang "overview.stats_label"}}</h2>
+<dl class="stats">
   <div class="stat" id="stat-domains">
     <dt class="stat-label">{{t $.Lang "overview.stat_domains"}}</dt>
     <dd class="stat-value">{{.Domains}}</dd>
