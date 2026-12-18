@@ -197,6 +197,7 @@ func (s *Server) handleDomainCreate(w http.ResponseWriter, r *http.Request) {
 		log.Printf("web: dkim for new domain %s: %v", d.Name, err)
 		to += "?warn=dkim"
 	}
+	s.domainsChanged()
 	redirect(w, r, to)
 }
 
@@ -329,6 +330,9 @@ func (s *Server) handleDomainUpdate(w http.ResponseWriter, r *http.Request) {
 		s.renderDomain(w, r, http.StatusUnprocessableEntity, d,
 			domainPage{Settings: fieldsFromDomain(d).overlay(form), Error: key})
 		return
+	}
+	if !d.Active && updated.Active {
+		s.domainsChanged()
 	}
 	redirect(w, r, domainURL(d.ID))
 }

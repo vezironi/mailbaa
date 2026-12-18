@@ -51,6 +51,12 @@ type Config struct {
 	// the system resolver and a plain net.Dialer.
 	Resolver dnscheck.Resolver
 	Dialer   dnscheck.Dialer
+	// OnDomainsChanged, when set, is called after a change that can make
+	// new autoconfig/autodiscover names resolvable: a domain created or
+	// re-activated, a domain alias created, a DNS wizard apply that wrote
+	// at least one record. It must not block (the certificate manager's
+	// Nudge).
+	OnDomainsChanged func()
 }
 
 // Server is the panel HTTP handler.
@@ -209,6 +215,13 @@ type pageData struct {
 
 // langFrom returns the UI language for the request (only "tr" for now).
 func langFrom(r *http.Request) string { return i18n.Default }
+
+// domainsChanged runs Config.OnDomainsChanged when it is set.
+func (s *Server) domainsChanged() {
+	if s.cfg.OnDomainsChanged != nil {
+		s.cfg.OnDomainsChanged()
+	}
+}
 
 // render executes templates/<name>.html inside the layout with status.
 // Lang, CSRF token and the session's principal are injected automatically.

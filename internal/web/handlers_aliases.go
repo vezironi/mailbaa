@@ -93,6 +93,7 @@ func (s *Server) handleDomainAliasCreate(w http.ResponseWriter, r *http.Request)
 			DomainAliasForm: url.Values{"name": {name}}})
 		return
 	}
+	s.domainsChanged()
 	s.redirectAfterDKIM(w, r, domainURL(d.ID))
 }
 

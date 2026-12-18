@@ -317,3 +317,50 @@ func TestExtraRequiresAllAddressesOurs(t *testing.T) {
 		t.Fatalf("obtained %v", got)
 	}
 }
+
+func TestExtraNudgeTriggersCheck(t *testing.T) {
+	acme := &fakeACME{t: t}
+	now := testNow
+	e, _ := newExtra(t, acme, &now, []string{"203.0.113.5"})
+	var mu sync.Mutex
+	var domains []string
+	e.Domains = func() ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), domains...), nil
+	}
+	e.Resolver = fakeResolver{"autoconfig.ornek.com": {"203.0.113.5"}}
+	checked := make(chan struct{}, 10)
+	e.afterCheck = func() { checked <- struct{}{} }
+	var nilManager *ExtraManager
+	nilManager.Nudge() // nil-safe
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	wait := func(what string) {
+		t.Helper()
+		select {
+		case <-checked:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no check %s", what)
+		}
+	}
+	wait("at start")
+	if got := acme.take(); len(got) != 0 {
+		t.Fatalf("obtained %v without domains", got)
+	}
+	// A new domain: without a nudge the next check is 12 hours away.
+	mu.Lock()
+	domains = []string{"ornek.com"}
+	mu.Unlock()
+	e.Nudge()
+	e.Nudge() // a second nudge while one is pending never blocks
+	wait("after nudge")
+	if got := acme.take(); !reflect.DeepEqual(got, []string{"autoconfig.ornek.com"}) {
+		t.Fatalf("after nudge obtained %v", got)
+	}
+	cancel()
+	<-done
+}

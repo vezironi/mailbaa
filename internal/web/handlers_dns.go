@@ -502,6 +502,9 @@ func (s *Server) dnsApply(w http.ResponseWriter, r *http.Request, t dnsTarget) {
 		}
 		page.Rows = append(page.Rows, row)
 	}
+	if page.Done > 0 {
+		s.domainsChanged()
+	}
 	if t.DomainID != 0 {
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < s.checkMinBudget {
 			page.CheckSkipped = true

@@ -57,6 +57,30 @@ type ExtraManager struct {
 
 	mu     sync.Mutex
 	failed map[string]time.Time // name -> time of the last failed order
+
+	nudgeOnce sync.Once
+	nudge     chan struct{} // buffered (1): a check is wanted now
+	// afterCheck, when set (tests), runs after every check of Run.
+	afterCheck func()
+}
+
+func (e *ExtraManager) nudgeChan() chan struct{} {
+	e.nudgeOnce.Do(func() { e.nudge = make(chan struct{}, 1) })
+	return e.nudge
+}
+
+// Nudge asks Run for a check now (a domain or its DNS changed) instead of
+// at the next 12-hour tick. It never blocks; nudges that arrive while one
+// is pending are merged. Backoff, the order cap and the DNS check still
+// apply. Safe on a nil manager (ACME off).
+func (e *ExtraManager) Nudge() {
+	if e == nil {
+		return
+	}
+	select {
+	case e.nudgeChan() <- struct{}{}:
+	default:
+	}
 }
 
 func (e *ExtraManager) logf(format string, args ...any) {
@@ -135,16 +159,28 @@ func (e *ExtraManager) prune(keep []string) {
 	}
 }
 
-// Run checks at start and every 12 hours until ctx is cancelled.
+// Run checks at start, every 12 hours and after each Nudge until ctx is
+// cancelled.
 func (e *ExtraManager) Run(ctx context.Context) {
+	nudge := e.nudgeChan()
 	for {
+		// This check covers any nudge already pending.
+		select {
+		case <-nudge:
+		default:
+		}
 		e.CheckOnce(ctx)
+		if e.afterCheck != nil {
+			e.afterCheck()
+		}
 		t := time.NewTimer(extraCheckInterval)
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return
 		case <-t.C:
+		case <-nudge:
+			t.Stop()
 		}
 	}
 }
