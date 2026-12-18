@@ -40,6 +40,7 @@ CREATE TABLE dkim_keys (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   activated_at TEXT,
   retired_at TEXT,
+  cleaned_at TEXT, -- retired key whose DNS records the cleanup removed
   UNIQUE(domain_id, selector)
 );
 

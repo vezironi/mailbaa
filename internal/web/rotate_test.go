@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"mailbaa/internal/cloudflare"
 	"mailbaa/internal/dkim"
+	"mailbaa/internal/store"
 )
 
 // DeleteRecord makes fakeCF usable by the DKIM cleanup (the wizard's
@@ -298,4 +300,99 @@ func TestDomainAdminRotateOtherDomain404(t *testing.T) {
 	if req.StatusCode != http.StatusForbidden {
 		t.Fatalf("rotate without CSRF = %d", req.StatusCode)
 	}
+}
+
+// errDNS wraps fakeDNS and fails TXT lookups of the listed names with a
+// temporary (non-NXDOMAIN) error.
+type errDNS struct {
+	*fakeDNS
+	fail map[string]bool
+}
+
+func (f *errDNS) LookupTXT(ctx context.Context, n string) ([]string, error) {
+	if f.fail[n] {
+		return nil, &net.DNSError{Err: "server misbehaving", Name: n, IsTemporary: true}
+	}
+	return f.fakeDNS.LookupTXT(ctx, n)
+}
+
+func TestActivateRefusedOnLookupError(t *testing.T) {
+	for _, tc := range []struct{ name, failing string }{
+		{"alias old record", "mb1._domainkey.own.org"},
+		{"domain pending record", "PENDING._domainkey.own.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dns := &errDNS{fakeDNS: goodOwnDNS(), fail: map[string]bool{}}
+			e := newDNSEnv(t)
+			e.h = New(Config{DB: e.db, PanelDB: e.pdb, DKIMDir: e.dkim, Now: e.clock.Now, SecretKey: e.key,
+				NewCF: e.cf.provider, Log: e.logs, Resolver: dns, Dialer: noDial{}})
+			if err := e.st.CreateDomainAlias("own.org", e.own.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := dkim.WriteFiles(e.dkim, e.st); err != nil {
+				t.Fatal(err)
+			}
+			before := e.selectorsMap()
+			s := e.loginAs("dadmin")
+			expectStatus(t, e.dkimPost(s, e.own.ID, "rotate", nil), http.StatusSeeOther, "rotate")
+			sel, pub, _, _ := e.st.PendingDKIMKey(e.own.ID)
+			// Everything published except what fails to resolve.
+			dns.txt[sel+"._domainkey.own.com"] = []string{dkim.TXTValue(pub)}
+			dns.txt[sel+"._domainkey.own.org"] = []string{dkim.TXTValue(pub)}
+			dns.fail[strings.Replace(tc.failing, "PENDING", sel, 1)] = true
+			page := expectStatus(t, e.dkimPost(s, e.own.ID, "activate", nil), http.StatusUnprocessableEntity, "activate")
+			if !strings.Contains(page, tr("dkim.error.lookup_failed")) {
+				t.Fatalf("no lookup_failed error:\n%s", page)
+			}
+			if e.state(sel) != "pending" || e.state("mb1") != "active" || e.selectorsMap() != before {
+				t.Fatal("activated despite a failed lookup")
+			}
+		})
+	}
+}
+
+func TestCleanupMarksCleaned(t *testing.T) {
+	e := newDNSEnv(t)
+	e.retire("mbold8", "PUBOLD8", 8*24*time.Hour)
+	e.retire("mbgone", "PUBGONE", 9*24*time.Hour) // no record in Cloudflare
+	e.cf.seed("z-own", cloudflare.NewRecord("TXT", "mbold8._domainkey.own.com", "v=DKIM1; k=rsa; p=PUBOLD8"))
+	s := e.loginAs("dadmin")
+	tok := e.addToken(s, "Benim", ownToken)
+	// The manual note alone never marks anything.
+	expectStatus(t, e.get(domainURL(e.own.ID), s.c), 200, "page")
+	if ret, _ := e.st.RetiredDKIMKeys(e.own.ID); len(ret) != 2 || !ret[0].CleanedAt.IsZero() || !ret[1].CleanedAt.IsZero() {
+		t.Fatalf("marked without cleanup: %+v", ret)
+	}
+	e.cf.writeErr = func(int) error { return &cloudflare.APIError{Status: 403, Code: 10000} }
+	expectStatus(t, e.dkimPost(s, e.own.ID, "cleanup", url.Values{"token_id": {strconv.FormatInt(tok, 10)}}), http.StatusSeeOther, "failed cleanup")
+	// mbold8's delete failed: not marked. mbgone had nothing to delete.
+	for _, k := range mustRetired(t, e) {
+		if k.Selector == "mbold8" && !k.CleanedAt.IsZero() {
+			t.Fatalf("marked after a failed delete: %+v", k)
+		}
+		if k.Selector == "mbgone" && k.CleanedAt.IsZero() {
+			t.Fatalf("nothing to delete, yet not marked: %+v", k)
+		}
+	}
+	e.clock.Add(time.Hour)
+	e.cf.writeErr = nil
+	expectStatus(t, e.dkimPost(s, e.own.ID, "cleanup", url.Values{"token_id": {strconv.FormatInt(tok, 10)}}), http.StatusSeeOther, "cleanup")
+	for _, k := range mustRetired(t, e) {
+		if k.CleanedAt.IsZero() || (k.Selector == "mbold8" && !k.CleanedAt.Equal(e.clock.Now())) {
+			t.Fatalf("not marked cleaned: %+v", k)
+		}
+	}
+	page := expectStatus(t, e.get(domainURL(e.own.ID), s.c), 200, "page after")
+	if strings.Contains(page, "mbold8._domainkey") || strings.Contains(page, tr("dkim.cleanup")) {
+		t.Fatalf("cleanup still offered:\n%s", page)
+	}
+}
+
+func mustRetired(t *testing.T, e *dnsEnv) []store.DKIMKeyInfo {
+	t.Helper()
+	ret, err := e.st.RetiredDKIMKeys(e.own.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ret
 }

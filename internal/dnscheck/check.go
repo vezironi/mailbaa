@@ -378,11 +378,19 @@ func tagValue(rec, tag string) (string, bool) {
 
 func stripSpace(s string) string { return strings.Join(strings.Fields(s), "") }
 
+// ErrLookup is returned by DKIMPublished when DNS could not be asked (an
+// error other than "no such name"): the answer is unknown.
+var ErrLookup = errors.New("dnscheck: DNS lookup failed")
+
 // DKIMPublished reports whether the TXT record <selector>._domainkey.<domain>
 // carries publicB64 (p= compared without whitespace, split strings joined).
-// A failed lookup counts as not published.
-func DKIMPublished(ctx context.Context, r Resolver, domain, selector, publicB64 string) bool {
-	return checkDKIM(ctx, r, Params{Domain: domain, DKIMSelector: selector, DKIMPublicB64: publicB64}).Status == StatusOK
+// A missing name is (false, nil); a failed lookup is (false, ErrLookup).
+func DKIMPublished(ctx context.Context, r Resolver, domain, selector, publicB64 string) (bool, error) {
+	it := checkDKIM(ctx, r, Params{Domain: domain, DKIMSelector: selector, DKIMPublicB64: publicB64})
+	if it.Detail == lookupError {
+		return false, ErrLookup
+	}
+	return it.Status == StatusOK, nil
 }
 
 func checkDKIM(ctx context.Context, r Resolver, p Params) Item {

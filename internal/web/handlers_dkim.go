@@ -83,7 +83,7 @@ func (s *Server) cleanupKeys(domainID int64) ([]store.DKIMKeyInfo, error) {
 	now := s.now()
 	var out []store.DKIMKeyInfo
 	for _, k := range ret {
-		if !k.RetiredAt.IsZero() && now.Sub(k.RetiredAt) >= dkimCleanupAge && k.PublicB64 != "" {
+		if k.CleanedAt.IsZero() && !k.RetiredAt.IsZero() && now.Sub(k.RetiredAt) >= dkimCleanupAge && k.PublicB64 != "" {
 			out = append(out, k)
 		}
 	}
@@ -202,13 +202,33 @@ func (s *Server) handleDKIMActivate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
 	defer cancel()
+	// Any lookup that fails refuses the activation: an unknown answer is
+	// never taken as "published" nor as "alias not using DKIM".
+	lookupFailed := func() {
+		s.renderDomain(w, r, http.StatusUnprocessableEntity, d, domainPage{Error: "dkim.error.lookup_failed"})
+	}
 	for i, n := range names {
 		// An alias that never published the current key is not made
 		// worse by switching; the domain itself is always required.
-		if i > 0 && (oldSel == "" || !dnscheck.DKIMPublished(ctx, s.cfg.Resolver, n, oldSel, oldPub)) {
-			continue
+		if i > 0 {
+			if oldSel == "" {
+				continue
+			}
+			had, err := dnscheck.DKIMPublished(ctx, s.cfg.Resolver, n, oldSel, oldPub)
+			if err != nil {
+				lookupFailed()
+				return
+			}
+			if !had {
+				continue
+			}
 		}
-		if !dnscheck.DKIMPublished(ctx, s.cfg.Resolver, n, sel, pub) {
+		ok, err := dnscheck.DKIMPublished(ctx, s.cfg.Resolver, n, sel, pub)
+		if err != nil {
+			lookupFailed()
+			return
+		}
+		if !ok {
 			s.renderDomain(w, r, http.StatusUnprocessableEntity, d,
 				domainPage{Error: "dkim.error.not_published", ErrorArg: sel + "._domainkey." + n})
 			return
@@ -261,6 +281,7 @@ func (s *Server) handleDKIMCleanup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), dnsTimeout)
 	defer cancel()
 	deleted, failed := 0, 0
+	selFailed := map[string]bool{} // selectors with a failure on some name
 	for _, n := range names {
 		if len(keys) == 0 {
 			break
@@ -271,6 +292,9 @@ func (s *Server) handleDKIMCleanup(w http.ResponseWriter, r *http.Request) {
 			if !errors.Is(err, cloudflare.ErrZoneNotFound) {
 				log.Printf("web: dkim cleanup %s: find zone %s: %v", d.Name, n, err)
 				failed++
+				for _, k := range keys {
+					selFailed[k.Selector] = true
+				}
 			}
 			continue
 		}
@@ -281,6 +305,7 @@ func (s *Server) handleDKIMCleanup(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				log.Printf("web: dkim cleanup %s: list %s: %v", d.Name, name, err)
 				failed++
+				selFailed[k.Selector] = true
 				continue
 			}
 			for _, rec := range recs {
@@ -296,11 +321,22 @@ func (s *Server) handleDKIMCleanup(w http.ResponseWriter, r *http.Request) {
 						result = fmt.Sprintf("err %d", ae.Code)
 					}
 					failed++
+					selFailed[k.Selector] = true
 				} else {
 					deleted++
 				}
 				s.logApply(a.Username, d.Name, "TXT", name, "delete", result)
 			}
+		}
+	}
+	// A selector with no failure on any name has no record of ours left
+	// in this account: stop offering its cleanup.
+	for _, k := range keys {
+		if selFailed[k.Selector] {
+			continue
+		}
+		if err := s.store.MarkDKIMCleaned(d.ID, k.Selector, s.now()); err != nil {
+			log.Printf("web: dkim cleanup %s: mark %s cleaned: %v", d.Name, k.Selector, err)
 		}
 	}
 	warn := "dkim_cleanup_none"

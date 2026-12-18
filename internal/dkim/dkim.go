@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"mailbaa/internal/store"
@@ -87,6 +88,10 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 	return werr
 }
 
+// writeMu serializes WriteFiles: concurrent runs would race on the same
+// files (and the stale-file sweep).
+var writeMu sync.Mutex
+
 // WriteFiles writes <domain>.<selector>.key for every domain with an active
 // key (inactive domains included: signing is harmless) plus a copy for each
 // active domain alias of such a domain, then selectors.map, and finally
@@ -94,6 +99,8 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 // written: pending keys (maybe not in DNS yet) and retired keys never are. The map is written last
 // among the writes so it never references a missing key file.
 func WriteFiles(dir string, s *store.Store) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}

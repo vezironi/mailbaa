@@ -119,16 +119,18 @@ func (s *Store) ActivateDKIMKey(domainID int64, selector string, now time.Time) 
 }
 
 // DKIMKeyInfo is a retired key: its selector, public key (to recognise its
-// DNS record) and when it was retired.
+// DNS record), when it was retired and when its records were cleaned up
+// (zero: not yet).
 type DKIMKeyInfo struct {
 	Selector  string
 	PublicB64 string
 	RetiredAt time.Time
+	CleanedAt time.Time
 }
 
 // RetiredDKIMKeys lists the domain's retired keys, oldest retirement first.
 func (s *Store) RetiredDKIMKeys(domainID int64) ([]DKIMKeyInfo, error) {
-	rows, err := s.PanelDB.Query(`SELECT selector, public_b64, COALESCE(retired_at, '') FROM dkim_keys
+	rows, err := s.PanelDB.Query(`SELECT selector, public_b64, COALESCE(retired_at, ''), COALESCE(cleaned_at, '') FROM dkim_keys
 		WHERE domain_id = ? AND state = 'retired' ORDER BY retired_at, id`, domainID)
 	if err != nil {
 		return nil, err
@@ -137,15 +139,34 @@ func (s *Store) RetiredDKIMKeys(domainID int64) ([]DKIMKeyInfo, error) {
 	var out []DKIMKeyInfo
 	for rows.Next() {
 		var k DKIMKeyInfo
-		var at string
-		if err := rows.Scan(&k.Selector, &k.PublicB64, &at); err != nil {
+		var at, cleaned string
+		if err := rows.Scan(&k.Selector, &k.PublicB64, &at, &cleaned); err != nil {
 			return nil, err
 		}
 		// An unparsable time stays zero; callers treat zero as "just retired".
 		if t, err := time.Parse(time.RFC3339, at); err == nil {
 			k.RetiredAt = t.UTC()
 		}
+		if t, err := time.Parse(time.RFC3339, cleaned); err == nil {
+			k.CleanedAt = t.UTC()
+		}
 		out = append(out, k)
 	}
 	return out, rows.Err()
+}
+
+// MarkDKIMCleaned records that the DNS records of the domain's retired key
+// selector were removed. ErrNotFound if it is not a retired key.
+func (s *Store) MarkDKIMCleaned(domainID int64, selector string, now time.Time) error {
+	res, err := s.PanelDB.Exec(`UPDATE dkim_keys SET cleaned_at = ?
+		WHERE domain_id = ? AND selector = ? AND state = 'retired'`, now.UTC().Format(dkimTime), domainID, selector)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrNotFound
+	}
+	return nil
 }

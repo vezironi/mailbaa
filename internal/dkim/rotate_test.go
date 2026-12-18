@@ -216,3 +216,24 @@ func TestActivateSwitchesMapAndRetiresOld(t *testing.T) {
 		t.Fatalf("activated_at = %q", act)
 	}
 }
+
+func TestWriteFilesConcurrent(t *testing.T) {
+	s := newStore(t)
+	d := mkDomain(t, s, "own.example")
+	if err := s.AddDKIMKey(d.ID, "mb20261201", "PRIV", "PUB"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() { errs <- WriteFiles(dir, s) }()
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m := readMap(t, dir); m != "own.example mb20261201\n" {
+		t.Fatalf("map = %q", m)
+	}
+}
