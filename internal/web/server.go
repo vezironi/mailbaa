@@ -8,13 +8,17 @@ import (
 	"database/sql"
 	"embed"
 	"html/template"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"mailbaa/internal/authz"
+	"mailbaa/internal/cloudflare"
 	"mailbaa/internal/i18n"
 	"mailbaa/internal/store"
 )
@@ -33,6 +37,14 @@ type Config struct {
 	SecretKey     []byte // AES-256 key sealing stored API tokens
 	SecureCookies bool
 	Now           func() time.Time // defaults to time.Now
+	// NewCF builds a DNS provider client for an API token; defaults to the
+	// Cloudflare client. Tests inject a fake.
+	NewCF func(token string) dnsProvider
+	// Log receives one line per applied DNS change; defaults to stdout.
+	Log io.Writer
+	// DefaultPublicIP is the server's public IP(s) (MAILBAA_PUBLIC_IP), used
+	// while the public_ipv4/public_ipv6 settings were never saved.
+	DefaultPublicIP string
 }
 
 // Server is the panel HTTP handler.
@@ -44,6 +56,10 @@ type Server struct {
 	app     *http.ServeMux // routes that require a session (and CSRF on unsafe methods)
 	tmpl    map[string]*template.Template
 	limiter *loginLimiter
+
+	applyMu  sync.Mutex
+	applying map[string]bool // DNS apply in progress, by target key
+	logMu    sync.Mutex
 }
 
 // New builds the panel handler. It panics if the embedded templates are
@@ -52,13 +68,20 @@ func New(cfg Config) http.Handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.NewCF == nil {
+		cfg.NewCF = func(token string) dnsProvider { return cloudflare.New(token) }
+	}
+	if cfg.Log == nil {
+		cfg.Log = os.Stdout
+	}
 	s := &Server{
-		cfg:     cfg,
-		store:   store.New(cfg.DB, cfg.PanelDB),
-		now:     cfg.Now,
-		root:    http.NewServeMux(),
-		app:     http.NewServeMux(),
-		limiter: newLoginLimiter(10, 15*time.Minute),
+		cfg:      cfg,
+		store:    store.New(cfg.DB, cfg.PanelDB),
+		now:      cfg.Now,
+		root:     http.NewServeMux(),
+		app:      http.NewServeMux(),
+		limiter:  newLoginLimiter(10, 15*time.Minute),
+		applying: map[string]bool{},
 	}
 	s.tmpl = mustParseTemplates()
 	s.routes()
@@ -102,6 +125,19 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /admins/{id}", s.handleAdminUpdate)
 	s.app.HandleFunc("POST /admins/{id}/password", s.handleAdminPassword)
 	s.app.HandleFunc("POST /admins/{id}/delete", s.handleAdminDelete)
+
+	// Cloudflare tokens and the DNS wizard (handlers_cftokens.go,
+	// handlers_dns.go, handlers_settings.go).
+	s.app.HandleFunc("GET /cloudflare/tokens", s.handleCFTokens)
+	s.app.HandleFunc("POST /cloudflare/tokens", s.handleCFTokenCreate)
+	s.app.HandleFunc("POST /cloudflare/tokens/{id}/delete", s.handleCFTokenDelete)
+	s.app.HandleFunc("GET /domains/{id}/dns", s.handleDomainDNS)
+	s.app.HandleFunc("POST /domains/{id}/dns/preview", s.handleDomainDNSPreview)
+	s.app.HandleFunc("POST /domains/{id}/dns/apply", s.handleDomainDNSApply)
+	s.app.HandleFunc("GET /settings", s.handleSettings)
+	s.app.HandleFunc("POST /settings", s.handleSettingsSave)
+	s.app.HandleFunc("POST /settings/dns/preview", s.handleServerDNSPreview)
+	s.app.HandleFunc("POST /settings/dns/apply", s.handleServerDNSApply)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

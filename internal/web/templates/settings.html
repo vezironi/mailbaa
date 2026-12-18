@@ -1,0 +1,46 @@
+{{define "title"}}{{t .Lang "settings.title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<p><a href="/">{{t .Lang "common.back_domains"}}</a></p>
+<h1>{{t .Lang "settings.title"}}</h1>
+{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{if $p.Saved}}<p role="status">{{t .Lang "settings.saved"}}</p>{{end}}
+
+<section>
+  <h2>{{t .Lang "settings.network"}}</h2>
+  <dl class="limits"><dt>{{t .Lang "settings.hostname"}}</dt><dd><code>{{$p.Hostname}}</code></dd></dl>
+  <form method="post" action="/settings" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="public_ipv4">{{t .Lang "settings.ipv4"}}</label>
+    <input id="public_ipv4" name="public_ipv4" value="{{$p.IPv4}}" inputmode="decimal" autocomplete="off">
+    <label for="public_ipv6">{{t .Lang "settings.ipv6"}}</label>
+    <input id="public_ipv6" name="public_ipv6" value="{{$p.IPv6}}" autocomplete="off">
+    <button type="submit">{{t .Lang "common.save"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "settings.dns_title"}}</h2>
+  <p class="muted">{{t .Lang "settings.dns_intro"}}</p>
+  {{if $p.Manual}}
+  <h3>{{t .Lang "dns.cf_title"}}</h3>
+  {{if $p.Tokens}}
+  <form method="post" action="/settings/dns/preview" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="token_id">{{t .Lang "dns.cf_token"}}</label>
+    <select id="token_id" name="token_id">
+      {{range $p.Tokens}}<option value="{{.ID}}">{{.Label}} (…{{.Last4}})</option>{{end}}
+    </select>
+    <button type="submit">{{t .Lang "dns.preview_button"}}</button>
+  </form>
+  {{else}}
+  <p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>
+  {{end}}
+  <h3>{{t .Lang "dns.manual_title"}}</h3>
+  <pre class="zone">{{range $p.Manual}}{{.}}
+{{end}}</pre>
+  {{else}}
+  <p class="warn">{{t .Lang "dns.error.no_public_ip"}}</p>
+  {{end}}
+</section>
+{{end}}

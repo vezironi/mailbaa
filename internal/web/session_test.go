@@ -41,7 +41,10 @@ type env struct {
 	dkim  string // DKIM output directory
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { t.Helper(); return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with a hook to adjust the panel Config before New.
+func newEnvWith(t *testing.T, mod func(*Config)) *env {
 	t.Helper()
 	dir := t.TempDir()
 	d, err := db.Open(filepath.Join(dir, "mail.db"))
@@ -66,7 +69,11 @@ func newEnv(t *testing.T) *env {
 	}
 	clk := &testClock{t: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
 	dkimDir := t.TempDir()
-	h := New(Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now})
+	cfg := Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now}
+	if mod != nil {
+		mod(&cfg)
+	}
+	h := New(cfg)
 	return &env{t: t, db: d, pdb: p, st: st, h: h, clock: clk, dkim: dkimDir}
 }
 

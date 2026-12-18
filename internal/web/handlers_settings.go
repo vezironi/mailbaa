@@ -1,0 +1,208 @@
+package web
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+
+	"mailbaa/internal/dnsplan"
+	"mailbaa/internal/store"
+)
+
+// Everything here is super admin only (403 for domain admins).
+
+type settingsPage struct {
+	Hostname   string
+	IPv4, IPv6 string
+	Tokens     []store.CFToken
+	Manual     []string
+	Saved      bool
+	Error      string
+}
+
+// parseIPv4 accepts a dotted IPv4 address only ("" is allowed).
+func parseIPv4(v string) (string, bool) {
+	if v == "" {
+		return "", true
+	}
+	ip := net.ParseIP(v)
+	if ip == nil || strings.Contains(v, ":") || ip.To4() == nil {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+// parseIPv6 accepts an IPv6 address that is not an IPv4-mapped one.
+func parseIPv6(v string) (string, bool) {
+	if v == "" {
+		return "", true
+	}
+	ip := net.ParseIP(v)
+	if ip == nil || !strings.Contains(v, ":") || ip.To4() != nil {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+// publicIPs returns the saved addresses, falling back per family to
+// DefaultPublicIP (MAILBAA_PUBLIC_IP, comma or space separated) while the
+// setting was never saved.
+func (s *Server) publicIPs() (v4, v6 string, err error) {
+	var def4, def6 string
+	for _, f := range strings.FieldsFunc(s.cfg.DefaultPublicIP, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if ip, ok := parseIPv4(f); ok && def4 == "" {
+			def4 = ip
+		} else if ip, ok := parseIPv6(f); ok && def6 == "" {
+			def6 = ip
+		}
+	}
+	get := func(key, def string) (string, error) {
+		v, err := s.store.GetSetting(key)
+		if errors.Is(err, store.ErrNotFound) {
+			return def, nil
+		}
+		return v, err
+	}
+	if v4, err = get("public_ipv4", def4); err != nil {
+		return "", "", err
+	}
+	if v6, err = get("public_ipv6", def6); err != nil {
+		return "", "", err
+	}
+	return v4, v6, nil
+}
+
+// serverTarget builds the wizard target for the hostname's A/AAAA records.
+func (s *Server) serverTarget() (t dnsTarget, errKey string, err error) {
+	t = dnsTarget{Key: "server", BackURL: "/settings", PreviewURL: "/settings/dns/preview", ApplyURL: "/settings/dns/apply"}
+	host, err := s.store.GetSetting("hostname")
+	if errors.Is(err, store.ErrNotFound) || (err == nil && strings.TrimSpace(host) == "") {
+		return t, "dns.hostname_missing", nil
+	}
+	if err != nil {
+		return t, "", err
+	}
+	host = strings.TrimSpace(host)
+	t.Label, t.Title = host, host
+	v4, v6, err := s.publicIPs()
+	if err != nil {
+		return t, "", err
+	}
+	var l4, l6 []string
+	if v4 != "" {
+		l4 = []string{v4}
+	}
+	if v6 != "" {
+		l6 = []string{v6}
+	}
+	if len(l4)+len(l6) == 0 {
+		return t, "dns.error.no_public_ip", nil
+	}
+	t.Groups = []wantGroup{{Name: host, Primary: true, Wants: dnsplan.ServerRecords(host, l4, l6)}}
+	return t, "", nil
+}
+
+func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status int, page settingsPage, keepForm bool) {
+	host, err := s.store.GetSetting("hostname")
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, r, err)
+		return
+	}
+	page.Hostname = host
+	if !keepForm {
+		if page.IPv4, page.IPv6, err = s.publicIPs(); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+	}
+	a, _ := adminFrom(r)
+	if page.Tokens, err = s.store.ListCFTokens(a.ID); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	t, errKey, err := s.serverTarget()
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if errKey == "" {
+		page.Manual = dnsplan.ManualLines(t.Groups[0].Wants)
+	}
+	s.render(w, r, status, "settings", page)
+}
+
+// GET /settings
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSuper(w, r) {
+		return
+	}
+	s.renderSettings(w, r, http.StatusOK, settingsPage{Saved: r.URL.Query().Get("saved") == "1"}, false)
+}
+
+// POST /settings — public IPv4/IPv6 (empty clears).
+func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSuper(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.httpError(w, r, http.StatusBadRequest, "error.bad_request")
+		return
+	}
+	in4 := strings.TrimSpace(r.PostForm.Get("public_ipv4"))
+	in6 := strings.TrimSpace(r.PostForm.Get("public_ipv6"))
+	v4, ok4 := parseIPv4(in4)
+	v6, ok6 := parseIPv6(in6)
+	if !ok4 || !ok6 {
+		key := "error.invalid_ipv4"
+		if ok4 {
+			key = "error.invalid_ipv6"
+		}
+		s.renderSettings(w, r, http.StatusUnprocessableEntity, settingsPage{IPv4: in4, IPv6: in6, Error: key}, true)
+		return
+	}
+	if err := s.store.SetSetting("public_ipv4", v4); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if err := s.store.SetSetting("public_ipv6", v6); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, "/settings?saved=1")
+}
+
+// serverFlow checks the role and builds the server target.
+func (s *Server) serverFlow(w http.ResponseWriter, r *http.Request) (dnsTarget, bool) {
+	if !s.requireSuper(w, r) {
+		return dnsTarget{}, false
+	}
+	if err := r.ParseForm(); err != nil {
+		s.httpError(w, r, http.StatusBadRequest, "error.bad_request")
+		return dnsTarget{}, false
+	}
+	t, errKey, err := s.serverTarget()
+	if err != nil {
+		s.serverError(w, r, err)
+		return dnsTarget{}, false
+	}
+	if errKey != "" {
+		s.render(w, r, http.StatusUnprocessableEntity, "dns_preview", dnsPreviewPage{Target: t, Error: errKey})
+		return dnsTarget{}, false
+	}
+	return t, true
+}
+
+// POST /settings/dns/preview
+func (s *Server) handleServerDNSPreview(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.serverFlow(w, r); ok {
+		s.dnsPreview(w, r, t)
+	}
+}
+
+// POST /settings/dns/apply
+func (s *Server) handleServerDNSApply(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.serverFlow(w, r); ok {
+		s.dnsApply(w, r, t)
+	}
+}

@@ -1,0 +1,40 @@
+{{define "title"}}{{t .Lang "cftokens.title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<p>{{if $p.Return}}<a href="{{$p.Return}}">{{t .Lang "common.back"}}</a>{{else}}<a href="/">{{t .Lang "common.back_domains"}}</a>{{end}}</p>
+<h1>{{t .Lang "cftokens.title"}}</h1>
+<p class="muted">{{t .Lang "cftokens.intro"}}</p>
+{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{if $p.Tokens}}
+<table>
+  <thead><tr><th scope="col">{{t .Lang "cftokens.col_label"}}</th><th scope="col">{{t .Lang "cftokens.col_last4"}}</th><th scope="col">{{t .Lang "cftokens.col_created"}}</th><th scope="col"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
+  <tbody>
+  {{range $p.Tokens}}
+  <tr>
+    <td>{{.Label}}</td>
+    <td><code>…{{.Last4}}</code></td>
+    <td>{{.CreatedAt}}</td>
+    <td>
+      <form method="post" action="/cloudflare/tokens/{{.ID}}/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="muted">{{t .Lang "cftokens.empty"}}</p>{{end}}
+
+<form method="post" action="/cloudflare/tokens" class="grid">
+  <h2>{{t .Lang "cftokens.new"}}</h2>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{with $p.Return}}<input type="hidden" name="return" value="{{.}}">{{end}}
+  <label for="cf_label">{{t .Lang "cftokens.label"}}</label>
+  <input id="cf_label" name="label" value="{{$p.Label}}" maxlength="64" required>
+  <label for="cf_token">{{t .Lang "cftokens.token"}}</label>
+  <input id="cf_token" name="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="cf_token_hint" required>
+  <p id="cf_token_hint" class="muted">{{t .Lang "cftokens.token_hint"}}</p>
+  <button type="submit">{{t .Lang "cftokens.add"}}</button>
+</form>
+{{end}}

@@ -21,9 +21,11 @@ type scoped struct {
 	own, other store.Domain
 }
 
-func newScoped(t *testing.T) *scoped {
+func newScoped(t *testing.T) *scoped { t.Helper(); return newScopedWith(t, nil) }
+
+func newScopedWith(t *testing.T, mod func(*Config)) *scoped {
 	t.Helper()
-	e := newEnv(t)
+	e := newEnvWith(t, mod)
 	own, err := e.st.CreateDomain(store.Domain{Name: "own.com", Active: true, MaxMailboxes: 5})
 	if err != nil {
 		t.Fatal(err)

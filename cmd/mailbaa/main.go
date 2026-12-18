@@ -217,7 +217,8 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 		fmt.Fprintln(out, "no admin account yet; create the first super admin with:")
 		io.WriteString(out, "  "+firstAdminHint+"\n")
 	}
-	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true})
+	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
+		DefaultPublicIP: os.Getenv("MAILBAA_PUBLIC_IP")})
 	return h, closeDBs, nil
 }
 

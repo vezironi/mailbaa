@@ -100,6 +100,7 @@
 <section>
   <h2>{{t .Lang "dns.title"}}</h2>
   <p class="muted">{{t .Lang "dns.intro"}}</p>
+  <p><a class="button" href="/domains/{{$d.ID}}/dns">{{t .Lang "dns.wizard_link"}}</a></p>
   {{if .Data.HostnameMissing}}<p class="warn">{{t .Lang "dns.hostname_missing"}}</p>{{end}}
   {{if .Data.DKIMMissing}}<p class="warn">{{t .Lang "dns.dkim_missing"}}</p>{{end}}
   <table class="dns">

@@ -1,0 +1,45 @@
+{{define "title"}}{{t .Lang "dns.preview_title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<p><a href="{{$p.Target.BackURL}}">{{t .Lang "common.back"}}</a></p>
+<h1>{{t .Lang "dns.preview_title"}}{{with $p.Target.Title}}: {{.}}{{end}}</h1>
+{{with $p.Error}}<p class="error" role="alert">{{if $p.ErrorArg}}{{t $.Lang . $p.ErrorArg}}{{else}}{{t $.Lang .}}{{end}}</p>{{end}}
+{{range $p.Warnings}}<p class="warn" role="status">{{t $.Lang "dns.warn.zone_not_found" .}}</p>{{end}}
+{{if $p.Hash}}
+<p class="muted">{{t .Lang "dns.preview_intro"}}</p>
+<form method="post" action="{{$p.Target.ApplyURL}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="token_id" value="{{$p.TokenID}}">
+  <input type="hidden" name="plan_hash" value="{{$p.Hash}}">
+  <table class="dns">
+    <thead><tr>
+      <th scope="col">{{t .Lang "dns.col_purpose"}}</th>
+      <th scope="col">{{t .Lang "dns.name"}}</th>
+      <th scope="col">{{t .Lang "dns.type"}}</th>
+      <th scope="col">{{t .Lang "dns.col_wanted"}}</th>
+      <th scope="col">{{t .Lang "dns.col_existing"}}</th>
+      <th scope="col">{{t .Lang "dns.col_action"}}</th>
+      <th scope="col">{{t .Lang "dns.col_choice"}}</th>
+    </tr></thead>
+    <tbody>
+    {{range $p.Rows}}
+    <tr class="kind-{{.Kind}}">
+      <td>{{t $.Lang .Purpose}}</td>
+      <td><code class="wrap">{{.Name}}</code></td>
+      <td>{{.Type}}</td>
+      <td><code class="wrap">{{.Value}}</code></td>
+      <td>{{range .Existing}}<code class="wrap">{{.}}</code><br>{{else}}<span class="muted">{{t $.Lang "dns.none"}}</span>{{end}}</td>
+      <td><strong>{{t $.Lang .Kind}}</strong><br>{{t $.Lang .Reason}}{{with .Suggested}}<br>{{t $.Lang "dns.suggested"}}: <code class="wrap">{{.}}</code>{{end}}</td>
+      <td>{{if .Choices}}{{$i := .Index}}
+        <fieldset>
+          <legend>{{t $.Lang "dns.choice_legend"}}</legend>
+          {{range .Choices}}<label class="check"><input type="radio" name="choice_{{$i}}" value="{{.}}"{{if eq . "skip"}} checked{{end}}> {{t $.Lang (printf "dns.choice.%s" .)}}</label>{{end}}
+        </fieldset>{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{if $p.HasChanges}}<p><button type="submit">{{t .Lang "dns.apply_button"}}</button></p>{{else}}<p role="status">{{t .Lang "dns.no_changes"}}</p>{{end}}
+</form>
+{{end}}
+{{end}}

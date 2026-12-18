@@ -1,0 +1,36 @@
+{{define "title"}}{{t .Lang "dns.wizard_title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}{{$d := $p.Domain}}
+<p><a href="/domains/{{$d.ID}}">← {{$d.DisplayName}}</a></p>
+<h1>{{t .Lang "dns.wizard_title"}}: {{$d.DisplayName}}</h1>
+<p class="muted">{{t .Lang "dns.wizard_intro"}}</p>
+{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{if $p.NoDKIM}}<p class="warn" role="status">{{t .Lang "dns.dkim_missing"}}</p>{{end}}
+
+{{if not $p.Error}}
+<section>
+  <h2>{{t .Lang "dns.cf_title"}}</h2>
+  {{if $p.Tokens}}
+  <form method="post" action="/domains/{{$d.ID}}/dns/preview" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="token_id">{{t .Lang "dns.cf_token"}}</label>
+    <select id="token_id" name="token_id">
+      {{range $p.Tokens}}<option value="{{.ID}}">{{.Label}} (…{{.Last4}})</option>{{end}}
+    </select>
+    <button type="submit">{{t .Lang "dns.preview_button"}}</button>
+  </form>
+  <p><a href="/cloudflare/tokens?return=/domains/{{$d.ID}}/dns">{{t .Lang "dns.cf_add_token"}}</a></p>
+  {{else}}
+  <p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/domains/{{$d.ID}}/dns">{{t .Lang "dns.cf_add_token"}}</a></p>
+  {{end}}
+</section>
+
+<section>
+  <h2>{{t .Lang "dns.manual_title"}}</h2>
+  <p class="muted">{{t .Lang "dns.manual_intro"}}</p>
+  <pre class="zone">{{range $p.Manual}}{{.}}
+{{end}}</pre>
+  <p class="muted">{{t .Lang "dns.check_hint"}} <a href="/domains/{{$d.ID}}">{{t .Lang "dns.check_link"}}</a></p>
+</section>
+{{end}}
+{{end}}

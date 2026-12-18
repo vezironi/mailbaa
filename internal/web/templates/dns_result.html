@@ -1,0 +1,27 @@
+{{define "title"}}{{t .Lang "dns.result_title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<p><a href="{{$p.Target.BackURL}}">{{t .Lang "common.back"}}</a></p>
+<h1>{{t .Lang "dns.result_title"}}{{with $p.Target.Title}}: {{.}}{{end}}</h1>
+<p role="status">{{t .Lang "dns.result_summary" $p.Done $p.Failed $p.Untouched}}</p>
+<table class="dns">
+  <thead><tr>
+    <th scope="col">{{t .Lang "dns.col_purpose"}}</th>
+    <th scope="col">{{t .Lang "dns.name"}}</th>
+    <th scope="col">{{t .Lang "dns.type"}}</th>
+    <th scope="col">{{t .Lang "dns.col_result"}}</th>
+  </tr></thead>
+  <tbody>
+  {{range $p.Rows}}
+  <tr>
+    <td>{{t $.Lang .Purpose}}</td>
+    <td><code class="wrap">{{.Name}}</code></td>
+    <td>{{.Type}}</td>
+    <td>{{if .ErrKey}}<strong class="error">{{t $.Lang .Outcome}}</strong>: {{if .ErrCode}}{{t $.Lang .ErrKey .ErrCode}}{{else}}{{t $.Lang .ErrKey}}{{end}}{{else}}{{t $.Lang .Outcome}}{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+<p class="muted">{{t .Lang "dns.result_note"}}</p>
+<p><a href="{{$p.Target.BackURL}}">{{t .Lang "dns.again"}}</a></p>
+{{end}}
