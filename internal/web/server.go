@@ -183,6 +183,7 @@ func (s *Server) routes() {
 	// Domains, mailboxes, aliases (handlers_*.go). Every handler checks the
 	// principal's domain scope itself; see handlers_common.go.
 	s.app.HandleFunc("GET /{$}", s.handleDomains)
+	s.app.HandleFunc("GET /domains", s.handleDomains)
 	s.app.HandleFunc("GET /domains/new", s.handleDomainNew)
 	s.app.HandleFunc("POST /domains", s.handleDomainCreate)
 	s.app.HandleFunc("GET /domains/{id}", s.handleDomain)
@@ -302,7 +303,37 @@ type pageData struct {
 	// CertWarn is the i18n key of the proxy-mode certificate warning (super
 	// admins only), "" when there is none.
 	CertWarn string
-	Data     any
+	// Nav is the key of the active menu item (navKey), "" for pages
+	// outside the menu (login).
+	Nav  string
+	Data any
+}
+
+// navByTemplate maps a template name to its menu item; navKey applies the
+// few path-dependent exceptions.
+var navByTemplate = map[string]string{
+	"domains": "domains", "domain": "domains", "domain_new": "domains", "mailbox": "domains",
+	"dns": "domains", "dns_preview": "domains", "dns_result": "domains",
+	"queue": "queue", "logs": "logs", "resources": "resources", "security": "security",
+	"admins": "admins", "cftokens": "cloudflare",
+	"settings": "settings", "relay": "settings", "backup": "backup",
+	"account": "account", "account_2fa": "account", "me": "me",
+}
+
+// navKey is the active menu item for template name rendered at path: the
+// home page is the overview, and the DNS wizard run from Settings (server
+// records) belongs to Settings.
+func navKey(name, path string) string {
+	switch {
+	case path == "/":
+		return "overview"
+	case strings.HasPrefix(path, "/settings"):
+		if name == "backup" {
+			return "backup"
+		}
+		return "settings"
+	}
+	return navByTemplate[name]
 }
 
 // langFrom returns the UI language for the request (only "tr" for now).
@@ -324,7 +355,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		s.httpError(w, r, http.StatusInternalServerError, "error.internal")
 		return
 	}
-	pd := pageData{Lang: langFrom(r), CSRF: csrfToken(r), Data: data}
+	pd := pageData{Lang: langFrom(r), CSRF: csrfToken(r), Nav: navKey(name, r.URL.Path), Data: data}
 	if sc := sessionFrom(r); sc != nil {
 		pd.LoggedIn = true
 		pd.Username = sc.admin.Username
