@@ -10,4 +10,6 @@ var (
 	ErrDomainNotEmpty = errors.New("domain still has mailboxes")
 	ErrLimitExceeded  = errors.New("limit exceeded")
 	ErrInvalidAddress = errors.New("invalid address")
+	ErrInvalidRole    = errors.New("invalid role")
+	ErrInvalidName    = errors.New("invalid username")
 )
