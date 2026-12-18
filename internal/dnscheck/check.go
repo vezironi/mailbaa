@@ -236,11 +236,15 @@ func checkSPF(ctx context.Context, r Resolver, p Params) Item {
 	case len(spf) > 1:
 		it.Status, it.Detail = StatusFail, "check.spf.multiple"
 	default:
-		it.Status, it.Detail = spfVerdict(ctx, r, spf[0], p)
+		var lookupFailed bool
+		it.Status, it.Detail, lookupFailed = spfVerdict(ctx, r, spf[0], p)
 		if inc := norm(p.SPFInclude); inc != "" {
 			switch {
 			case !spfIncludes(spf[0], inc):
 				it.Status, it.Detail, it.Arg = StatusFail, "check.spf.include_missing", inc
+			case lookupFailed:
+				// Do not turn an unfinished evaluation into "ok".
+				it.Status, it.Detail = StatusWarn, lookupError
 			case it.Detail != "check.spf.plus_all":
 				it.Status, it.Detail = StatusOK, "check.spf.ok_relay"
 			}
@@ -265,9 +269,10 @@ func spfIncludes(spf, inc string) bool {
 }
 
 // spfVerdict evaluates the pass terms of spf before any "all" against this
-// server. Only what can be decided is decided: a record that may cover us
-// through include:, redirect=, exists: or ptr is a warning, not a failure.
-func spfVerdict(ctx context.Context, r Resolver, spf string, p Params) (Status, string) {
+// server; lookupFailed reports a failed lookup on the way. Only what can
+// be decided is decided: a record that may cover us through include:,
+// redirect=, exists: or ptr is a warning, not a failure.
+func spfVerdict(ctx context.Context, r Resolver, spf string, p Params) (st Status, detail string, lookupFailed bool) {
 	var mxNotOurs, plusAll, unverified, ipOnly, lookupErr bool
 	// covers reports whether name resolves to one of the public IPs.
 	covers := func(name string) bool {
@@ -321,11 +326,11 @@ terms:
 			if arg == "" || arg == p.Domain {
 				// Our MX authorizes us only if the MX is ours.
 				if mxCovers(p.Domain) {
-					return StatusOK, "check.spf.ok"
+					return StatusOK, "check.spf.ok", lookupErr
 				}
 				mxNotOurs = true
 			} else if mxCovers(arg) {
-				return StatusOK, "check.spf.ok"
+				return StatusOK, "check.spf.ok", lookupErr
 			}
 		case "a":
 			name := arg
@@ -333,11 +338,11 @@ terms:
 				name = p.Domain
 			}
 			if name == p.Hostname || covers(name) {
-				return StatusOK, "check.spf.ok"
+				return StatusOK, "check.spf.ok", lookupErr
 			}
 		case "ip4", "ip6":
 			if ipCovered(arg, p.PublicIPs) {
-				return StatusOK, "check.spf.ok"
+				return StatusOK, "check.spf.ok", lookupErr
 			}
 			ipOnly = true
 		case "include", "exists", "ptr":
@@ -346,17 +351,17 @@ terms:
 	}
 	switch {
 	case plusAll:
-		return StatusWarn, "check.spf.plus_all"
+		return StatusWarn, "check.spf.plus_all", lookupErr
 	case mxNotOurs:
-		return StatusWarn, "check.spf.mx_not_ours"
+		return StatusWarn, "check.spf.mx_not_ours", lookupErr
 	case unverified:
-		return StatusWarn, "check.spf.unverified"
+		return StatusWarn, "check.spf.unverified", lookupErr
 	case lookupErr:
-		return StatusWarn, lookupError
+		return StatusWarn, lookupError, lookupErr
 	case ipOnly && len(p.PublicIPs) == 0:
-		return StatusWarn, "check.no_public_ip"
+		return StatusWarn, "check.no_public_ip", lookupErr
 	}
-	return StatusFail, "check.spf.no_server"
+	return StatusFail, "check.spf.no_server", lookupErr
 }
 
 // anyIn reports whether one of ips equals one of want (as addresses).

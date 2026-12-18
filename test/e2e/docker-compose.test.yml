@@ -17,6 +17,11 @@ services:
     ports: !reset []
     environment:
       MAILBAA_HOSTNAME: mail.ornek.test
+      # Test only: trust the relay sink's throwaway CA for outbound TLS.
+      MAILBAA_TEST_EXTRA_CA: /e2e-ca/ca.pem
+    volumes:
+      - e2e-ca:/e2e-ca:ro
+    depends_on: [smtpsink]
   dovecot:
     ports: !reset []
     environment:
@@ -38,6 +43,11 @@ services:
     environment:
       SINK_USER: relayuser
       SINK_PASS: Relay-e2e-Pass1
+      SINK_CA_OUT: /ca/ca.pem
+    # root: writes the CA into the fresh (root-owned) e2e-ca volume.
+    user: "0:0"
+    volumes:
+      - e2e-ca:/ca
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     networks: [mailbaa]
@@ -47,3 +57,6 @@ services:
     init: true
     networks: [mailbaa]
     depends_on: [panel, postfix, dovecot, cfmock, smtpsink]
+
+volumes:
+  e2e-ca:

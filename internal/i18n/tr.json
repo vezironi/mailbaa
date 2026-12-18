@@ -453,6 +453,8 @@
   "relay.error.password_required": "Kullanıcı adı girildiğinde şifre de gerekli.",
   "relay.error.spf_include": "Geçersiz SPF include alanı. Yalnızca bir alan adı girin (ör. amazonses.com).",
   "relay.error.invalid": "Relay ayarları geçersiz.",
+  "relay.error.password_host_changed": "Sunucu adını değiştirdiniz; kayıtlı şifre yeni sunucuya gönderilmez. Şifreyi yeniden girin.",
+  "relay.error.password_without_user": "Şifre girdiniz ama kullanıcı adı boş. Kullanıcı adını da girin ya da şifre alanını boş bırakın.",
   "check.spf.ok_relay": "SPF kaydı relay sağlayıcısının include alanını içeriyor; relay üzerinden giden postalar doğrulanır.",
   "check.spf.include_missing": "Relay açık ama SPF kaydında \"include:%s\" yok; relay üzerinden giden postalar SPF'den geçemez. DNS sihirbazını çalıştırın ya da kayda ekleyin.",
   "settings.security": "Güvenlik",

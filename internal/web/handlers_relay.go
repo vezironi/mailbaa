@@ -1,8 +1,10 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -143,13 +145,19 @@ func (s *Server) handleRelaySave(w http.ResponseWriter, r *http.Request) {
 	case password != "" && !agent.ValidRelayPassword(password):
 		fail("relay.error.password")
 		return
+	case password != "" && rs.Username == "":
+		fail("relay.error.password_without_user")
+		return
 	case rs.SPFInclude != "" && !agent.ValidRelayHost(rs.SPFInclude):
 		fail("relay.error.spf_include")
 		return
 	}
-	// Password: a new one is sealed; an empty field keeps the stored one;
-	// no user name means no password.
+	// Password: a new one is sealed; an empty field keeps the stored one,
+	// but only for the same host (a stored password is never sent to a new
+	// host without being typed again); no user name means no password.
+	// Disabling never opens the stored password.
 	if rs.Username != "" {
+		hostChanged := old.Host != "" && rs.Host != old.Host
 		switch {
 		case password != "":
 			sealed, err := secret.Seal(s.cfg.SecretKey, []byte(password))
@@ -158,6 +166,14 @@ func (s *Server) handleRelaySave(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			rs.PasswordSealed = sealed
+		case old.PasswordSealed != "" && hostChanged:
+			if rs.Enabled {
+				fail("relay.error.password_host_changed")
+				return
+			}
+			// Disabled: forget it, so enabling later asks for it again.
+		case old.PasswordSealed != "" && !rs.Enabled:
+			rs.PasswordSealed = old.PasswordSealed
 		case old.PasswordSealed != "":
 			pt, err := secret.Open(s.cfg.SecretKey, old.PasswordSealed)
 			if err != nil {
@@ -173,7 +189,7 @@ func (s *Server) handleRelaySave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg := agent.RelayConfig{Enabled: rs.Enabled, Host: rs.Host, Port: rs.Port, Username: rs.Username}
-	if rs.Username != "" {
+	if rs.Username != "" && rs.Enabled {
 		cfg.Password = password
 	}
 	if err := cfg.Validate(); err != nil {
@@ -194,6 +210,41 @@ func (s *Server) handleRelaySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirect(w, r, "/settings/relay?saved=1")
+}
+
+// SyncRelay rewrites relay.json from the stored settings and asks the
+// Postfix agent to apply it, so that after a restore (panel DB and agent
+// volume from different moments) Postfix converges to what the panel
+// shows. Nothing stored: nothing done. Best effort: the error is returned
+// for logging.
+func (s *Server) SyncRelay(ctx context.Context) error {
+	if s.cfg.RelayFile == "" {
+		return nil
+	}
+	if _, err := s.store.GetSetting(settingRelay); errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	rs, err := s.loadRelay()
+	if err != nil {
+		return err
+	}
+	cfg := agent.RelayConfig{Enabled: rs.Enabled, Host: rs.Host, Port: rs.Port}
+	if rs.Enabled && rs.Username != "" {
+		pt, err := secret.Open(s.cfg.SecretKey, rs.PasswordSealed)
+		if err != nil {
+			return fmt.Errorf("relay password: %w", err)
+		}
+		cfg.Username, cfg.Password = rs.Username, string(pt)
+	}
+	if err := agent.WriteRelayConfig(s.cfg.RelayFile, cfg); err != nil {
+		return err
+	}
+	if s.cfg.Agents.Postfix == nil {
+		return errNoAgent
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentTimeout)
+	defer cancel()
+	return s.cfg.Agents.Postfix.ApplyRelay(ctx)
 }
 
 func validPort(p int) bool {

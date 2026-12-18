@@ -518,18 +518,22 @@ func runServe(args []string, stdout io.Writer) int {
 		go func() { errc <- internalSrv.Serve(internalLn) }()
 		fmt.Fprintf(stdout, "internal listener on %s (auth policy)\n", *internalAddr)
 	}
-	limDone := make(chan struct{})
+	limDone, limStop := make(chan struct{}), make(chan struct{})
 	if policySrv != nil {
 		go func() { errc <- policySrv.Serve(policyLn) }()
 		fmt.Fprintf(stdout, "policy listener on %s (send limit; only %s)\n", *policyAddr, postfixAddr)
-		// Counters reach the panel DB once a minute and at shutdown.
-		go func() { lim.Run(ctx.Done()); close(limDone) }()
+		// Counters reach the panel DB once a minute, and once more at
+		// shutdown after the policy server stopped answering.
+		go func() { lim.Run(limStop); close(limDone) }()
 	} else {
 		close(limDone)
 	}
 	fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
 	if mgr != nil {
 		go mgr.Run(ctx)
+	}
+	if ws, ok := h.(*web.Server); ok {
+		go syncRelay(ctx, ws, logf)
 	}
 	// Failure counts reach the panel DB once a minute (blocks at once).
 	guardDone := make(chan struct{})
@@ -570,11 +574,32 @@ func runServe(args []string, stdout io.Writer) int {
 		}
 	}
 	if policySrv != nil {
-		policySrv.Close()
+		policySrv.Close() // no request may count after the final flush
 	}
+	close(limStop)
 	<-guardDone // final flush of the failure counts
 	<-limDone   // final flush of the send counters
 	return code
+}
+
+// syncRelay makes Postfix match the relay settings in the panel DB (after a
+// restore the agent volume's relay.json may be older). Best effort: the
+// Postfix agent may start after the panel, so it is retried for a while.
+func syncRelay(ctx context.Context, ws *web.Server, logf func(string, ...any)) {
+	for i := 0; i < 12; i++ {
+		err := ws.SyncRelay(ctx)
+		if err == nil {
+			return
+		}
+		if i == 0 || i == 11 {
+			logf("relay: syncing Postfix with the stored settings: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
 }
 
 // runGuard is the brute-force guard CLI: `mailbaa guard list` and

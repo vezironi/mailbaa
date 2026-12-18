@@ -444,7 +444,21 @@ func TestCheckSPFRelayInclude(t *testing.T) {
 			t.Fatalf("%q: arg %q", rec, it.Arg)
 		}
 	}
+	// A failed lookup while evaluating the record stays a warning: the
+	// include does not hide it.
+	f.txt["own.com"] = []string{"v=spf1 mx include:amazonses.com -all"}
+	f.mx = map[string][]*net.MX{}
+	lf := &lookupFailMX{fakeResolver: f}
+	expect(t, CheckDomain(context.Background(), lf, p), "check.spf", StatusWarn, lookupError)
+	f = goodDomain()
 	// +all stays a warning even with the include.
 	f.txt["own.com"] = []string{"v=spf1 include:amazonses.com +all"}
 	expect(t, CheckDomain(context.Background(), f, p), "check.spf", StatusWarn, "check.spf.plus_all")
+}
+
+// lookupFailMX fails every MX lookup (a SERVFAIL, not NXDOMAIN).
+type lookupFailMX struct{ *fakeResolver }
+
+func (l *lookupFailMX) LookupMX(ctx context.Context, name string) ([]*net.MX, error) {
+	return nil, &net.DNSError{Err: "server misbehaving", Name: name, IsTemporary: true}
 }

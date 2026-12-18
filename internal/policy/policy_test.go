@@ -87,9 +87,25 @@ func TestPolicyOverLimitDefer(t *testing.T) {
 	if got := l.Decide(req("veli@a.com", 1)); got != ActionDunno {
 		t.Fatalf("other user: %q", got)
 	}
-	// A deferred message is not counted: after the window passes, 2 fit again.
-	if got := l.Decide(req("ali@a.com", 3)); got != ActionDefer {
-		t.Fatalf("3 rcpts over a limit of 2: %q", got)
+}
+
+// R31: a message with more recipients than the whole limit can never go
+// out, so it is rejected permanently (not deferred) and not counted.
+func TestPolicyTooManyRecipientsReject(t *testing.T) {
+	l, _ := newTestLimiter(t, map[string]int{"a.com": 2}, nil)
+	got := l.Decide(req("ali@a.com", 3))
+	if got != "action=REJECT 5.7.1 Bu mesajın alıcı sayısı saatlik gönderim limitini aşıyor" {
+		t.Fatalf("3 recipients over a limit of 2: %q", got)
+	}
+	// Nothing was counted: the full limit is still available.
+	for i := 0; i < 2; i++ {
+		if got := l.Decide(req("ali@a.com", 1)); got != ActionDunno {
+			t.Fatalf("send %d after the reject: %q", i+1, got)
+		}
+	}
+	// Exactly the limit in one message, once the window is used: defer.
+	if got := l.Decide(req("ali@a.com", 2)); got != ActionDefer {
+		t.Fatalf("2 recipients with 2 used: %q", got)
 	}
 }
 

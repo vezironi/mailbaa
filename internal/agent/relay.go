@@ -181,10 +181,10 @@ var errInvalidRelay = errors.New("invalid relay configuration")
 
 // ApplyRelay reads the relay file and configures Postfix: relay/sasl_passwd
 // under PostfixDir (root-only directory, 0600 file, lmdb map), relayhost
-// and the smtp_sasl_*/smtp_tls_* settings via postconf -e. TLS is always
-// required towards the relay (465: wrapper mode, otherwise STARTTLS). A
-// disabled or missing relay clears relayhost, turns SASL off and removes
-// the password files. With reload, Postfix is reloaded afterwards.
+// and the smtp_sasl_*/smtp_tls_* settings via postconf -e. TLS with a
+// verified certificate is always required towards the relay (465: wrapper
+// mode, otherwise STARTTLS). A disabled or missing relay clears relayhost,
+// removes the smtp_sasl_* settings (postconf -X) and the password files. With reload, Postfix is reloaded afterwards.
 func (s *Server) ApplyRelay(ctx context.Context, reload bool) error {
 	c, err := ReadRelayConfig(s.cfg.RelayFile)
 	if err != nil {
@@ -206,14 +206,17 @@ func (s *Server) ApplyRelay(ctx context.Context, reload bool) error {
 		}
 		return nil
 	}
+	// The SASL settings are removed (back to Postfix defaults) whenever no
+	// credentials are in use.
+	sasl := []string{"smtp_sasl_auth_enable", "smtp_sasl_password_maps", "smtp_sasl_security_options", "smtp_sasl_tls_security_options"}
 	var settings []string
+	unsetSASL := true
 	switch {
 	case !c.Enabled:
 		if err := removePw(); err != nil {
 			return err
 		}
-		settings = []string{"relayhost=", "smtp_sasl_auth_enable=no", "smtp_sasl_password_maps=",
-			"smtp_tls_security_level=may", "smtp_tls_wrappermode=no"}
+		settings = []string{"relayhost=", "smtp_tls_security_level=may", "smtp_tls_wrappermode=no"}
 	default:
 		wrapper := "no"
 		if c.Port == 465 {
@@ -238,16 +241,24 @@ func (s *Server) ApplyRelay(ctx context.Context, reload bool) error {
 			}
 			settings = append(settings, "smtp_sasl_auth_enable=yes", "smtp_sasl_password_maps=lmdb:"+pw,
 				"smtp_sasl_security_options=noanonymous", "smtp_sasl_tls_security_options=noanonymous")
-		} else {
-			if err := removePw(); err != nil {
-				return err
-			}
-			settings = append(settings, "smtp_sasl_auth_enable=no", "smtp_sasl_password_maps=")
+			unsetSASL = false
+		} else if err := removePw(); err != nil {
+			return err
 		}
-		settings = append(settings, "smtp_tls_security_level=encrypt", "smtp_tls_wrappermode="+wrapper)
+		// secure: TLS with the relay's certificate verified against
+		// smtp_tls_CAfile and matched to the next hop (the [host] of
+		// relayhost; smtp_tls_secure_cert_match default nexthop,
+		// dot-nexthop), so a spoofed DNS answer or a MITM never sees the
+		// SASL password.
+		settings = append(settings, "smtp_tls_security_level=secure", "smtp_tls_wrappermode="+wrapper)
 	}
 	if err := run("postconf", append([]string{"-e"}, settings...)...); err != nil {
 		return err
+	}
+	if unsetSASL {
+		if err := run("postconf", append([]string{"-X"}, sasl...)...); err != nil {
+			return err
+		}
 	}
 	if c.Enabled {
 		s.cfg.Logf("agent: relay set to %s (user %q)", c.Relayhost(), c.Username)

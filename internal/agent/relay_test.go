@@ -87,7 +87,7 @@ func TestRelayApplyEnabled(t *testing.T) {
 	for _, want := range []string{
 		"postmap lmdb:" + pw,
 		"postconf -e relayhost=[smtp.relay.example]:587 smtp_sasl_auth_enable=yes smtp_sasl_password_maps=lmdb:" + pw +
-			" smtp_sasl_security_options=noanonymous smtp_sasl_tls_security_options=noanonymous smtp_tls_security_level=encrypt smtp_tls_wrappermode=no",
+			" smtp_sasl_security_options=noanonymous smtp_sasl_tls_security_options=noanonymous smtp_tls_security_level=secure smtp_tls_wrappermode=no",
 		"postfix reload",
 	} {
 		if !strings.Contains(calls, want) {
@@ -100,7 +100,7 @@ func TestRelayApplyEnabled(t *testing.T) {
 	if res := e2.do("POST", "/relay/apply", "", testToken); res.Code != 200 {
 		t.Fatalf("465: %d %s", res.Code, res.Body)
 	}
-	if !strings.Contains(strings.Join(e2.run.called(), "\n"), "smtp_tls_security_level=encrypt smtp_tls_wrappermode=yes") {
+	if !strings.Contains(strings.Join(e2.run.called(), "\n"), "smtp_tls_security_level=secure smtp_tls_wrappermode=yes") {
 		t.Fatalf("465 without wrapper mode: %v", e2.run.called())
 	}
 }
@@ -124,9 +124,10 @@ func TestRelayApplyDisabledClears(t *testing.T) {
 		}
 	}
 	calls := strings.Join(e.run.called(), "\n")
-	want := "postconf -e relayhost= smtp_sasl_auth_enable=no smtp_sasl_password_maps= smtp_tls_security_level=may smtp_tls_wrappermode=no"
-	if !strings.Contains(calls, want) || !strings.Contains(calls, "postfix reload") {
-		t.Fatalf("calls:\n%s\nwant %q", calls, want)
+	want := "postconf -e relayhost= smtp_tls_security_level=may smtp_tls_wrappermode=no"
+	unset := "postconf -X smtp_sasl_auth_enable smtp_sasl_password_maps smtp_sasl_security_options smtp_sasl_tls_security_options"
+	if !strings.Contains(calls, want) || !strings.Contains(calls, unset) || !strings.Contains(calls, "postfix reload") {
+		t.Fatalf("calls:\n%s\nwant %q and %q", calls, want, unset)
 	}
 	// No relay.json at all: same as disabled.
 	os.Remove(e.srv.cfg.RelayFile)
@@ -136,6 +137,17 @@ func TestRelayApplyDisabledClears(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(e.run.called(), "\n"), want) {
 		t.Fatalf("missing file: %v", e.run.called())
+	}
+	// Enabled without credentials: TLS still verified, SASL settings unset.
+	e.run.calls = nil
+	writeRelay(t, e, RelayConfig{Enabled: true, Host: "smtp.relay.example", Port: 25})
+	if res := e.do("POST", "/relay/apply", "", testToken); res.Code != 200 {
+		t.Fatal(res.Body)
+	}
+	calls = strings.Join(e.run.called(), "\n")
+	if !strings.Contains(calls, "postconf -e relayhost=[smtp.relay.example]:25 smtp_tls_security_level=secure smtp_tls_wrappermode=no") ||
+		!strings.Contains(calls, unset) {
+		t.Fatalf("no-auth relay calls:\n%s", calls)
 	}
 }
 

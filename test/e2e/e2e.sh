@@ -642,7 +642,7 @@ if grep -q "$API_KEY" <<<"$PAGE"; then fail "API key shown again on /account"; f
 pass "key ${API_KEY:0:7}…: 200 JSON with ornek.test; no key 401; cookie only 401; not shown again"
 
 # ---------------------------------------------------------------------------
-step "18b. smarthost relay: settings page, Postfix config, mail leaves through the sink with AUTH"
+step "18b. smarthost relay: settings page, Postfix config, mail leaves through the CA-verified sink with AUTH"
 RELAY_PW='Relay-e2e-Pass1'
 panel_page /settings/relay
 [ "$PAGE_STATUS" = 200 ] || fail "GET /settings/relay: HTTP $PAGE_STATUS" "$PAGE"
@@ -650,7 +650,7 @@ res="$(panel_post /settings/relay "csrf=$SESSION_CSRF" enabled=0 enabled=1 host=
 	username=relayuser "password=$RELAY_PW" spf_include=relay.test)"
 [ "$res" = "303 https://panel/settings/relay?saved=1" ] || fail "POST /settings/relay" "$res"
 rh="$("${DC[@]}" exec -T postfix postconf -h relayhost smtp_tls_security_level smtp_sasl_auth_enable 2>&1)" || fail "postconf" "$rh"
-[ "$rh" = $'[smtpsink]:587\nencrypt\nyes' ] || fail "postfix relay settings" "$rh"
+[ "$rh" = $'[smtpsink]:587\nsecure\nyes' ] || fail "postfix relay settings" "$rh"
 perm="$("${DC[@]}" exec -T postfix stat -c '%a %U:%G' /etc/postfix/relay /etc/postfix/relay/sasl_passwd /etc/postfix/relay/sasl_passwd.lmdb 2>&1)" ||
 	fail "stat relay files" "$perm"
 [ "$perm" = $'700 root:root\n600 root:root\n600 root:root' ] || fail "relay files want 700/600/600 root" "$perm"
@@ -681,7 +681,10 @@ rh="$("${DC[@]}" exec -T postfix postconf -h relayhost smtp_tls_security_level 2
 "${DC[@]}" exec -T postfix test ! -e /etc/postfix/relay/sasl_passwd || fail "sasl_passwd left after disabling"
 dpage="$(panel_get "/domains/$ORNEK_ID/dns")"
 if grep -q 'include:relay.test' <<<"$dpage"; then fail "SPF include kept with the relay off"; fi
-pass "relayhost [smtpsink]:587 encrypt+SASL; files 700/600 root, relay.json 600 panel; sink got '$SUBJR' as relayuser over TLS; SPF include in wizard; off clears it"
+# The certificate was verified (TLS level secure), not just encrypted.
+grep -qE 'Verified TLS connection established to smtpsink' <<<"$("${DC[@]}" logs --no-color postfix 2>&1)" ||
+	fail "postfix log has no verified TLS connection to smtpsink" "$("${DC[@]}" logs --no-color --tail 30 postfix)"
+pass "relayhost [smtpsink]:587 secure (verified)+SASL; files 700/600 root, relay.json 600 panel; sink got '$SUBJR' as relayuser over TLS; SPF include in wizard; off clears it"
 
 # ---------------------------------------------------------------------------
 step "18c. hourly send limit: 3rd message 451 4.7.1; panel down -> DUNNO; counters survive a restart"
@@ -694,6 +697,13 @@ send_ali() { # subject
 	sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
 		--from ali@ornek.test --to veli@ornek.test --header "Subject: $1" --body "limit test"
 }
+# More recipients than the whole limit: permanent reject, nothing counted.
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from ali@ornek.test --to veli@ornek.test,ayse@diger.test,ali@ornek.test --header "Subject: e2e-limit-big-$RUN_ID" --body "too many"
+reply="$(reply_after '[.]$')"
+[ "$SW_RC" -ne 0 ] && grep -qE '^554 5\.7\.1 ' <<<"$reply" && grep -qF 'alıcı sayısı saatlik gönderim limitini aşıyor' <<<"$reply" ||
+	fail "3 recipients with limit 2: want 554 5.7.1, got '$reply'" "$SW_OUT"
+REJECT_REPLY="$reply"
 for i in 1 2; do
 	send_ali "e2e-limit-$i-$RUN_ID"
 	[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" || fail "send $i under the limit" "$SW_OUT"
@@ -720,7 +730,7 @@ res="$(panel_post "/domains/$ORNEK_ID" "csrf=$SESSION_CSRF" send_limit_per_hour=
 case "$res" in "303 "*) ;; *) fail "set send_limit_per_hour=0" "$res" ;; esac
 send_ali "e2e-limit-5-$RUN_ID"
 [ "$SW_RC" -eq 0 ] || fail "send after removing the limit" "$SW_OUT"
-pass "2 sent, 3rd '$reply'; panel down -> 250 in ${took}s; after restart still 451; limit 0 -> sent; tester refused on :10031"
+pass "3 rcpts -> '$REJECT_REPLY'; 2 sent, 3rd 451; panel down -> 250 in ${took}s; after restart still 451; limit 0 -> sent; tester refused on :10031"
 
 # ---------------------------------------------------------------------------
 step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"

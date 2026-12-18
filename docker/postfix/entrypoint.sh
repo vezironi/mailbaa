@@ -12,6 +12,21 @@ until [ -s /data/certs/fullchain.pem ] && [ -s /data/certs/privkey.pem ]; do
 	sleep 2
 done
 
+# TEST ONLY: MAILBAA_TEST_EXTRA_CA names a PEM CA certificate that is added
+# to the trust store of outbound TLS (smtp_tls_CAfile), so the e2e test's
+# relay sink can be verified like a real relay. Never set it in production.
+if [ -n "${MAILBAA_TEST_EXTRA_CA:-}" ]; then
+	echo "postfix: WARNING: MAILBAA_TEST_EXTRA_CA is set; trusting $MAILBAA_TEST_EXTRA_CA for outbound TLS (tests only)" >&2
+	i=0
+	until [ -s "$MAILBAA_TEST_EXTRA_CA" ]; do
+		i=$((i + 1))
+		[ "$i" -ge 30 ] && { echo "postfix: $MAILBAA_TEST_EXTRA_CA missing" >&2; exit 1; }
+		sleep 1
+	done
+	cat /etc/ssl/certs/ca-certificates.crt "$MAILBAA_TEST_EXTRA_CA" >/etc/postfix/test-ca-bundle.pem
+	postconf -e smtp_tls_CAfile=/etc/postfix/test-ca-bundle.pem
+fi
+
 # Smarthost relay set in the panel: the panel writes relay.json (0600, panel
 # user) to the agent volume; this root step turns it into Postfix settings
 # and a root-only password map (/etc/postfix/relay). Later changes arrive

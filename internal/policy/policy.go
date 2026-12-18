@@ -12,9 +12,10 @@
 // unlimited). Recipients (recipient_count) are counted per lowercased
 // sasl_username in a sliding one-hour window of minute buckets; a message
 // that would go over the limit gets DEFER_IF_PERMIT 4.7.1 and is not
-// counted. Counters live in memory and are written to the panel DB once a
-// minute (outside the lock), and loaded from it at start. When the panel is
-// down Postfix's default_action (DUNNO) lets mail through.
+// counted; one with more recipients than the whole limit gets REJECT 5.7.1
+// (it could never be sent). Counters live in memory and are written to the
+// panel DB once a minute (outside the lock), and loaded from it at start.
+// When the panel is down Postfix's default_action (DUNNO) lets mail through.
 package policy
 
 import (
@@ -50,6 +51,9 @@ const (
 
 	ActionDunno = "action=DUNNO"
 	ActionDefer = "action=DEFER_IF_PERMIT 4.7.1 Saatlik gönderim limiti aşıldı"
+	// ActionReject answers a message with more recipients than the whole
+	// hourly limit: it could never be sent, so the error is permanent.
+	ActionReject = "action=REJECT 5.7.1 Bu mesajın alıcı sayısı saatlik gönderim limitini aşıyor"
 )
 
 // buckets is the number of minute buckets of the window.
@@ -201,6 +205,10 @@ func (l *Limiter) Decide(attrs map[string]string) string {
 	}
 	if limit <= 0 {
 		return ActionDunno
+	}
+	if n > limit {
+		l.o.Logf("policy: message over the whole limit login=%s recipients=%d limit=%d/h (rejected)", login, n, limit)
+		return ActionReject
 	}
 	now := l.o.Now()
 	m := minuteOf(now)

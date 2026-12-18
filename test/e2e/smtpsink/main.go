@@ -1,6 +1,7 @@
 // Command smtpsink is a tiny SMTP server that stands in for a smarthost
-// relay in the e2e test. It listens on :587, offers STARTTLS (self-signed
-// certificate made at start) and, after TLS, AUTH PLAIN for one user
+// relay in the e2e test. It listens on :587, offers STARTTLS (a certificate
+// for "smtpsink" from a throwaway CA made at start; the CA is written to
+// SINK_CA_OUT) and, after TLS, AUTH PLAIN for one user
 // (SINK_USER / SINK_PASS). Messages are kept in memory; GET /messages on
 // :8025 returns them as JSON for assertions:
 //
@@ -17,6 +18,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"log"
 	"math/big"
 	"net"
@@ -40,23 +42,53 @@ var (
 	messages = []message{}
 )
 
-func selfSigned() tls.Certificate {
+// newCerts makes a throwaway CA and a server certificate for "smtpsink"
+// signed by it; the CA is written as PEM to caOut (when set) so the e2e
+// overlay can make Postfix trust it and verify the relay (TLS level secure).
+func newCerts(caOut string) tls.Certificate {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		log.Fatal(err)
+	}
+	now := time.Now()
+	caTpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "mailbaa e2e test CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		log.Fatal(err)
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		log.Fatal(err)
 	}
-	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "smtpsink"},
-		DNSNames: []string{"smtpsink"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "smtpsink"},
+		DNSNames: []string{"smtpsink"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, &key.PublicKey, caKey)
 	if err != nil {
 		log.Fatal(err)
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	if caOut != "" {
+		pemCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+		tmp := caOut + ".tmp"
+		if err := os.WriteFile(tmp, pemCA, 0o644); err != nil {
+			log.Fatal(err)
+		}
+		if err := os.Rename(tmp, caOut); err != nil {
+			log.Fatal(err)
+		}
+	}
+	return tls.Certificate{Certificate: [][]byte{der, caDER}, PrivateKey: key}
 }
 
 func main() {
 	user, pass := os.Getenv("SINK_USER"), os.Getenv("SINK_PASS")
-	tcfg := &tls.Config{Certificates: []tls.Certificate{selfSigned()}, MinVersion: tls.VersionTLS12}
+	tcfg := &tls.Config{Certificates: []tls.Certificate{newCerts(os.Getenv("SINK_CA_OUT"))}, MinVersion: tls.VersionTLS12}
 	ln, err := net.Listen("tcp", ":587")
 	if err != nil {
 		log.Fatal(err)

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -183,5 +184,67 @@ func TestSPFIncludeFlowsToWizard(t *testing.T) {
 	expectStatus(t, e.post(sa, "/settings/relay", relayForm(map[string]string{"enabled": "0"})), 303, "disable relay")
 	if l := spfOf(); strings.Contains(l, "include:") {
 		t.Fatalf("include with relay off: %s", l)
+	}
+}
+
+func TestRelayPasswordRules(t *testing.T) {
+	pf := &fakeAgent{}
+	file := filepath.Join(t.TempDir(), "relay.json")
+	e := newScopedWith(t, withRelay(pf, file))
+	sa := e.loginAs("admin")
+	expectStatus(t, e.post(sa, "/settings/relay", relayForm(nil)), 303, "first save")
+	// A stored password is never sent to a different host without re-entry.
+	res := e.post(sa, "/settings/relay", relayForm(map[string]string{"host": "smtp.other.example", "password": ""}))
+	if b := expectStatus(t, res, 422, "host changed, empty password"); !strings.Contains(b, tr("relay.error.password_host_changed")) {
+		t.Fatalf("no host-changed message:\n%s", b)
+	}
+	if c, _ := agent.ReadRelayConfig(file); c.Host != "email-smtp.eu-west-1.amazonaws.com" {
+		t.Fatalf("host changed anyway: %+v", c)
+	}
+	expectStatus(t, e.post(sa, "/settings/relay", relayForm(map[string]string{"host": "smtp.other.example", "password": "New-Pw-2"})), 303, "host changed with password")
+	// A password without a user name is refused (not silently dropped).
+	expectStatus(t, e.post(sa, "/settings/relay", relayForm(map[string]string{"username": "", "password": "x"})), 422, "password without user")
+	// Disabling never needs the stored password: it works even when the
+	// sealed value cannot be opened (e.g. a different secret.key).
+	rs, err := e.h.(*Server).loadRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.PasswordSealed = "garbage"
+	b, _ := json.Marshal(rs)
+	if err := e.st.SetSetting(settingRelay, string(b)); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, e.post(sa, "/settings/relay", relayForm(map[string]string{"enabled": "0", "password": ""})), 303, "disable with undecryptable password")
+	if c, _ := agent.ReadRelayConfig(file); c.Enabled {
+		t.Fatal("still enabled")
+	}
+}
+
+func TestRelaySyncAtStartup(t *testing.T) {
+	pf := &fakeAgent{}
+	file := filepath.Join(t.TempDir(), "relay", "relay.json")
+	e := newScopedWith(t, withRelay(pf, file))
+	sa := e.loginAs("admin")
+	expectStatus(t, e.post(sa, "/settings/relay", relayForm(nil)), 303, "save")
+	// A restore brings back the DB but an old (here: missing) relay.json.
+	os.Remove(file)
+	pf.calls = nil
+	if err := e.h.(*Server).SyncRelay(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := agent.ReadRelayConfig(file); err != nil || !c.Enabled || c.Password != "Relay-Secret-Pw1" {
+		t.Fatalf("relay.json after sync: %+v %v", c, err)
+	}
+	if !pf.called("relay") {
+		t.Fatal("agent not asked to apply")
+	}
+	// Nothing stored: nothing written, no agent call.
+	e2 := newScopedWith(t, withRelay(&fakeAgent{}, filepath.Join(t.TempDir(), "r.json")))
+	if err := e2.h.(*Server).SyncRelay(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(e2.h.(*Server).cfg.RelayFile); !os.IsNotExist(err) {
+		t.Fatal("relay.json written without settings")
 	}
 }

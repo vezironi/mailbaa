@@ -8,6 +8,9 @@ smtp      inet  n       -       n       -       -       smtpd
 # relay. SASL login is required and the sender must belong to the login.
 # The panel's hourly send limit is asked at END-OF-DATA ($mailbaa_send_limit
 # in main.cf); its DEFER_IF_PERMIT answer is sent as 451 4.7.1.
+# access_map_defer_code applies to every access(5)/policy "defer" action of
+# the service; on submission/smtps the send-limit policy is the only one
+# (port 25 keeps the default 450).
 submission inet n       -       n       -       -       smtpd
   -o syslog_name=postfix/submission
   -o smtpd_tls_security_level=encrypt
