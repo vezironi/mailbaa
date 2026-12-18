@@ -105,7 +105,7 @@ func TestCLICreateDomainAdminWithDomains(t *testing.T) {
 
 func TestPrepareServe(t *testing.T) {
 	dir := t.TempDir()
-	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
 	h, closeFn, err := prepare(cfg, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -125,14 +125,14 @@ func TestPrepareServe(t *testing.T) {
 			t.Fatalf("self-signed %s not created: %v", name, err)
 		}
 	}
-	if _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, PanelDBPath: cfg.PanelDBPath, DKIMDir: cfg.DKIMDir}, io.Discard); err == nil {
+	if _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, PanelDBPath: cfg.PanelDBPath, SecretKeyPath: cfg.SecretKeyPath, DKIMDir: cfg.DKIMDir}, io.Discard); err == nil {
 		t.Fatal("empty hostname accepted")
 	}
 }
 
 func TestPrepareFirstAdminHint(t *testing.T) {
 	dir := t.TempDir()
-	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
 	const hint = "printf '%s\\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super"
 	var out bytes.Buffer
 	_, closeFn, err := prepare(cfg, &out)

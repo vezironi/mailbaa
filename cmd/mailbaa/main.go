@@ -20,6 +20,7 @@ import (
 
 	"mailbaa/internal/db"
 	"mailbaa/internal/dkim"
+	"mailbaa/internal/secret"
 	"mailbaa/internal/store"
 	"mailbaa/internal/tlscert"
 	"mailbaa/internal/web"
@@ -54,8 +55,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 }
 
 const (
-	defaultDB      = "/data/db/mailbaa.db"
-	defaultPanelDB = "/data/panel/panel.db"
+	defaultDB        = "/data/db/mailbaa.db"
+	defaultPanelDB   = "/data/panel/panel.db"
+	defaultSecretKey = "/data/panel/secret.key"
 )
 
 // openStore opens and migrates the mail DB and the panel-only DB. The panel
@@ -162,6 +164,7 @@ const firstAdminHint = `printf '%s\n' 'PASSWORD' | docker compose exec -T panel 
 type serveConfig struct {
 	DBPath, PanelDBPath string
 	DKIMDir, CertsDir   string
+	SecretKeyPath       string
 	HTTPAddr, HTTPSAddr string
 	Hostname            string
 	ACME, ACMEStaging   bool
@@ -185,6 +188,13 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 	if _, err := tlscert.EnsureSelfSigned(cfg.CertsDir, strings.TrimSpace(cfg.Hostname), time.Now()); err != nil {
 		return nil, nil, fmt.Errorf("self-signed certificate: %w", err)
 	}
+	if strings.TrimSpace(cfg.SecretKeyPath) == "" {
+		return nil, nil, errors.New("-secret-key is required")
+	}
+	secretKey, err := secret.LoadOrCreateKey(cfg.SecretKeyPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("secret key: %w", err)
+	}
 	st, closeDBs, err := openStore(cfg.DBPath, cfg.PanelDBPath)
 	if err != nil {
 		return nil, nil, err
@@ -207,7 +217,7 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 		fmt.Fprintln(out, "no admin account yet; create the first super admin with:")
 		io.WriteString(out, "  "+firstAdminHint+"\n")
 	}
-	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecureCookies: true})
+	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true})
 	return h, closeDBs, nil
 }
 
@@ -252,6 +262,7 @@ func runServe(args []string, stdout io.Writer) int {
 	var cfg serveConfig
 	fs.StringVar(&cfg.DBPath, "db", defaultDB, "mail database path (shared with Postfix/Dovecot)")
 	fs.StringVar(&cfg.PanelDBPath, "panel-db", defaultPanelDB, "panel-only database path")
+	fs.StringVar(&cfg.SecretKeyPath, "secret-key", defaultSecretKey, "AES-256 key file for stored API tokens (created on first start)")
 	fs.StringVar(&cfg.DKIMDir, "dkim-dir", "/data/dkim", "DKIM key directory")
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")

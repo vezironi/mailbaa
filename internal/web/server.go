@@ -30,6 +30,7 @@ type Config struct {
 	DB            *sql.DB // shared mail DB (domains, mailboxes, aliases)
 	PanelDB       *sql.DB // panel-only DB (admins, sessions, settings, secrets)
 	DKIMDir       string
+	SecretKey     []byte // AES-256 key sealing stored API tokens
 	SecureCookies bool
 	Now           func() time.Time // defaults to time.Now
 }
