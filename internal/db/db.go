@@ -1,4 +1,6 @@
-// Package db opens the shared SQLite database and applies migrations.
+// Package db opens the SQLite databases and applies their migrations: the
+// mail DB shared with Postfix/Dovecot (Open/Migrate) and the panel-only DB
+// holding admins, sessions and secrets (OpenPanel/MigratePanel).
 package db
 
 import (
@@ -16,6 +18,9 @@ import (
 //go:embed migrations/*.sql
 var migrationFS embed.FS
 
+//go:embed panel_migrations/*.sql
+var panelMigrationFS embed.FS
+
 // Open opens (creating if needed) the database at path with WAL,
 // busy_timeout=5000 and foreign_keys=ON applied to every connection.
 func Open(path string) (*sql.DB, error) {
@@ -32,12 +37,24 @@ func Open(path string) (*sql.DB, error) {
 	return d, nil
 }
 
-// Migrate applies embedded migrations not yet recorded in schema_migrations.
-func Migrate(d *sql.DB) error {
+// OpenPanel opens (creating if needed) the panel-only database at path with
+// the same pragmas as Open.
+func OpenPanel(path string) (*sql.DB, error) { return Open(path) }
+
+// Migrate applies the mail DB migrations not yet recorded in schema_migrations.
+func Migrate(d *sql.DB) error { return migrate(d, migrationFS, "migrations") }
+
+// MigratePanel applies the panel DB migrations (a separate embedded set with
+// its own schema_migrations table inside the panel DB).
+func MigratePanel(d *sql.DB) error {
+	return migrate(d, panelMigrationFS, "panel_migrations")
+}
+
+func migrate(d *sql.DB, fsys embed.FS, dir string) error {
 	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
 		return err
 	}
-	entries, err := migrationFS.ReadDir("migrations")
+	entries, err := fsys.ReadDir(dir)
 	if err != nil {
 		return err
 	}
@@ -67,7 +84,7 @@ func Migrate(d *sql.DB) error {
 		if n > 0 {
 			continue
 		}
-		body, err := migrationFS.ReadFile("migrations/" + m.file)
+		body, err := fsys.ReadFile(dir + "/" + m.file)
 		if err != nil {
 			return err
 		}

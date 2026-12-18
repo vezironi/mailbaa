@@ -1,4 +1,5 @@
-// Package store holds the data-access layer over the shared SQLite database.
+// Package store holds the data-access layer over the mail and panel SQLite
+// databases.
 package store
 
 import "errors"

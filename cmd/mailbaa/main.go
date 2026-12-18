@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,7 +41,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return runMigrate(args[1:], stdout)
 	case "admin":
 		if len(args) < 2 || args[1] != "create" {
-			fmt.Fprintln(stdout, "usage: mailbaa admin create -db <path> -username <u> -password-stdin -role super|domain [-domains 1,3]")
+			fmt.Fprintln(stdout, "usage: mailbaa admin create -db <path> -panel-db <path> -username <u> -password-stdin -role super|domain [-domains 1,3]")
 			return 2
 		}
 		return runAdminCreate(args[2:], stdin, stdout)
@@ -52,23 +53,56 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 }
 
+const (
+	defaultDB      = "/data/db/mailbaa.db"
+	defaultPanelDB = "/data/panel/panel.db"
+)
+
+// openStore opens and migrates the mail DB and the panel-only DB. The panel
+// DB's directory is created owner-only (0700) when missing. The returned func
+// closes both.
+func openStore(mailPath, panelPath string) (*store.Store, func(), error) {
+	if strings.TrimSpace(panelPath) == "" {
+		return nil, nil, errors.New("-panel-db is required")
+	}
+	if err := os.MkdirAll(filepath.Dir(panelPath), 0o700); err != nil {
+		return nil, nil, err
+	}
+	mail, err := db.Open(mailPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := db.Migrate(mail); err != nil {
+		mail.Close()
+		return nil, nil, fmt.Errorf("mail DB: %w", err)
+	}
+	panel, err := db.OpenPanel(panelPath)
+	if err != nil {
+		mail.Close()
+		return nil, nil, err
+	}
+	if err := db.MigratePanel(panel); err != nil {
+		mail.Close()
+		panel.Close()
+		return nil, nil, fmt.Errorf("panel DB: %w", err)
+	}
+	return store.New(mail, panel), func() { mail.Close(); panel.Close() }, nil
+}
+
 func runMigrate(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	path := fs.String("db", "/data/db/mailbaa.db", "database path")
+	path := fs.String("db", defaultDB, "mail database path (shared with Postfix/Dovecot)")
+	panelPath := fs.String("panel-db", defaultPanelDB, "panel-only database path")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	d, err := db.Open(*path)
+	_, closeDBs, err := openStore(*path, *panelPath)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
 		return 1
 	}
-	defer d.Close()
-	if err := db.Migrate(d); err != nil {
-		fmt.Fprintln(stdout, "error:", err)
-		return 1
-	}
+	closeDBs()
 	fmt.Fprintln(stdout, "migrations applied")
 	return 0
 }
@@ -76,7 +110,8 @@ func runMigrate(args []string, stdout io.Writer) int {
 func runAdminCreate(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs := flag.NewFlagSet("admin create", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	path := fs.String("db", "/data/db/mailbaa.db", "database path")
+	path := fs.String("db", defaultDB, "mail database path (shared with Postfix/Dovecot)")
+	panelPath := fs.String("panel-db", defaultPanelDB, "panel-only database path")
 	username := fs.String("username", "", "admin username")
 	pwStdin := fs.Bool("password-stdin", false, "read the password from the first line of stdin")
 	role := fs.String("role", "super", "super or domain")
@@ -106,17 +141,13 @@ func runAdminCreate(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 1
 	}
 	password := strings.TrimRight(line, "\r\n")
-	d, err := db.Open(*path)
+	st, closeDBs, err := openStore(*path, *panelPath)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
 		return 1
 	}
-	defer d.Close()
-	if err := db.Migrate(d); err != nil {
-		fmt.Fprintln(stdout, "error:", err)
-		return 1
-	}
-	a, err := store.New(d).CreateAdmin(*username, password, *role, ids)
+	defer closeDBs()
+	a, err := st.CreateAdmin(*username, password, *role, ids)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
 		return 1
@@ -129,17 +160,18 @@ func runAdminCreate(args []string, stdin io.Reader, stdout io.Writer) int {
 const firstAdminHint = `printf '%s\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super`
 
 type serveConfig struct {
-	DBPath, DKIMDir, CertsDir string
-	HTTPAddr, HTTPSAddr       string
-	Hostname                  string
-	ACME, ACMEStaging         bool
-	ACMEEmail                 string
+	DBPath, PanelDBPath string
+	DKIMDir, CertsDir   string
+	HTTPAddr, HTTPSAddr string
+	Hostname            string
+	ACME, ACMEStaging   bool
+	ACMEEmail           string
 }
 
 // prepare runs migrations, records the hostname, writes the DKIM files,
 // ensures a (self-signed fallback) certificate exists and builds the panel
 // handler. When no admin exists yet it writes the command that creates the
-// first super admin to out. The returned func releases the database.
+// first super admin to out. The returned func releases both databases.
 func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 	if strings.TrimSpace(cfg.Hostname) == "" {
 		return nil, nil, errors.New("-hostname is required")
@@ -153,18 +185,14 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 	if _, err := tlscert.EnsureSelfSigned(cfg.CertsDir, strings.TrimSpace(cfg.Hostname), time.Now()); err != nil {
 		return nil, nil, fmt.Errorf("self-signed certificate: %w", err)
 	}
-	d, err := db.Open(cfg.DBPath)
+	st, closeDBs, err := openStore(cfg.DBPath, cfg.PanelDBPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	fail := func(err error) (http.Handler, func(), error) {
-		d.Close()
+		closeDBs()
 		return nil, nil, err
 	}
-	if err := db.Migrate(d); err != nil {
-		return fail(err)
-	}
-	st := store.New(d)
 	if err := st.SetSetting("hostname", strings.TrimSpace(cfg.Hostname)); err != nil {
 		return fail(err)
 	}
@@ -172,15 +200,15 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 		return fail(err)
 	}
 	var admins int
-	if err := d.QueryRow(`SELECT count(*) FROM admins`).Scan(&admins); err != nil {
+	if err := st.PanelDB.QueryRow(`SELECT count(*) FROM admins`).Scan(&admins); err != nil {
 		return fail(err)
 	}
 	if admins == 0 {
 		fmt.Fprintln(out, "no admin account yet; create the first super admin with:")
 		io.WriteString(out, "  "+firstAdminHint+"\n")
 	}
-	h := web.New(web.Config{DB: d, DKIMDir: cfg.DKIMDir, SecureCookies: true})
-	return h, func() { d.Close() }, nil
+	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecureCookies: true})
+	return h, closeDBs, nil
 }
 
 // newHTTPRedirectHandler serves the plain-HTTP port: ACME HTTP-01 challenges
@@ -222,7 +250,8 @@ func runServe(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	var cfg serveConfig
-	fs.StringVar(&cfg.DBPath, "db", "/data/db/mailbaa.db", "database path")
+	fs.StringVar(&cfg.DBPath, "db", defaultDB, "mail database path (shared with Postfix/Dovecot)")
+	fs.StringVar(&cfg.PanelDBPath, "panel-db", defaultPanelDB, "panel-only database path")
 	fs.StringVar(&cfg.DKIMDir, "dkim-dir", "/data/dkim", "DKIM key directory")
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")

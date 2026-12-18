@@ -27,7 +27,8 @@ var staticFS embed.FS
 
 // Config configures the panel.
 type Config struct {
-	DB            *sql.DB
+	DB            *sql.DB // shared mail DB (domains, mailboxes, aliases)
+	PanelDB       *sql.DB // panel-only DB (admins, sessions, settings, secrets)
 	DKIMDir       string
 	SecureCookies bool
 	Now           func() time.Time // defaults to time.Now
@@ -52,7 +53,7 @@ func New(cfg Config) http.Handler {
 	}
 	s := &Server{
 		cfg:     cfg,
-		store:   store.New(cfg.DB),
+		store:   store.New(cfg.DB, cfg.PanelDB),
 		now:     cfg.Now,
 		root:    http.NewServeMux(),
 		app:     http.NewServeMux(),

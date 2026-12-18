@@ -36,7 +36,7 @@ func TestSuperAssignsDomains(t *testing.T) {
 	}
 	count := func() int {
 		var n int
-		if err := e.db.QueryRow(`SELECT COUNT(*) FROM admin_domains WHERE admin_id=?`, a.ID).Scan(&n); err != nil {
+		if err := e.pdb.QueryRow(`SELECT COUNT(*) FROM admin_domains WHERE admin_id=?`, a.ID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

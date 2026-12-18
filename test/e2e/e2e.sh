@@ -202,6 +202,30 @@ create_mailbox "$DIGER_ID" ayse "$AYSE_PW"
 pass "ornek.test=$ORNEK_ID (ali, veli), diger.test=$DIGER_ID (ayse)"
 
 # ---------------------------------------------------------------------------
+step "1b. panel DB is private to the panel container"
+for svc in postfix dovecot rspamd; do
+	if out="$("${DC[@]}" exec -T "$svc" ls /data/panel 2>&1)"; then
+		fail "$svc can list /data/panel" "$out"
+	fi
+	grep -q "No such file or directory" <<<"$out" || fail "$svc: unexpected ls output" "$out"
+done
+perm="$("${DC[@]}" exec -T panel stat -c '%a %u:%g' /data/panel 2>&1)" || fail "stat /data/panel" "$perm"
+[ "$perm" = "700 5002:5002" ] || fail "/data/panel is $perm, want 700 5002:5002"
+out="$("${DC[@]}" exec -T panel ls /data/panel 2>&1)" || fail "ls /data/panel in panel" "$out"
+grep -qx "panel.db" <<<"$out" || fail "panel.db missing in /data/panel" "$out"
+# The shared DB's schema text (sqlite_master) must name the mail tables but
+# none of the panel tables. No sqlite3 CLI in the images: scan the raw bytes
+# of the DB and its WAL from the Dovecot side.
+schema="$("${DC[@]}" exec -T dovecot sh -c \
+	'cat /data/db/mailbaa.db /data/db/mailbaa.db-wal 2>/dev/null | grep -ao "CREATE TABLE [a-z_]*" | sort -u' 2>&1)" ||
+	fail "reading shared DB schema" "$schema"
+grep -qx "CREATE TABLE domains" <<<"$schema" || fail "shared DB schema not found" "$schema"
+if grep -qE '^CREATE TABLE (admins|admin_domains|sessions|settings|dkim_keys|cf_tokens|dns_checks)$' <<<"$schema"; then
+	fail "shared mail DB still holds panel tables" "$schema"
+fi
+pass "postfix/dovecot/rspamd: no /data/panel; panel: $perm"
+
+# ---------------------------------------------------------------------------
 step "2. authenticated submission on 587 (ali -> veli)"
 SUBJ2="e2e-step2-$RUN_ID"
 sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \

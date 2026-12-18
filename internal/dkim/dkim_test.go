@@ -16,7 +16,8 @@ import (
 
 func newStore(t *testing.T) *store.Store {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	dir := t.TempDir()
+	d, err := db.Open(filepath.Join(dir, "mail.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +25,15 @@ func newStore(t *testing.T) *store.Store {
 	if err := db.Migrate(d); err != nil {
 		t.Fatal(err)
 	}
-	return store.New(d)
+	p, err := db.OpenPanel(filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	if err := db.MigratePanel(p); err != nil {
+		t.Fatal(err)
+	}
+	return store.New(d, p)
 }
 
 func mkDomain(t *testing.T, s *store.Store, name string) store.Domain {
@@ -148,7 +157,7 @@ func TestEnsureForDomainIdempotent(t *testing.T) {
 		t.Fatal("key changed on second call")
 	}
 	var n int
-	s.DB.QueryRow(`SELECT count(*) FROM dkim_keys`).Scan(&n)
+	s.PanelDB.QueryRow(`SELECT count(*) FROM dkim_keys`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("keys = %d", n)
 	}

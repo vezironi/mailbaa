@@ -8,14 +8,7 @@ import (
 
 	"mailbaa/internal/authz"
 	"mailbaa/internal/passwd"
-	"modernc.org/sqlite"
 )
-
-// isForeignKey reports a SQLite FOREIGN KEY constraint violation.
-func isForeignKey(err error) bool {
-	var se *sqlite.Error
-	return errors.As(err, &se) && se.Code() == 787 // SQLITE_CONSTRAINT_FOREIGNKEY
-}
 
 // Admin is a panel administrator. Role is "super" or "domain"; a super admin
 // has no DomainIDs (all domains are implied).
@@ -75,7 +68,16 @@ func loadAdminDomains(q queryer, a *Admin) error {
 	return rows.Err()
 }
 
-func setAdminDomains(tx *sql.Tx, adminID int64, role string, ids []int64) error {
+// setAdminDomains replaces the admin's domain assignments inside tx (a panel
+// DB transaction). admin_domains.domain_id has no foreign key (domains live in
+// the mail DB), so every id is checked against the mail DB first: an unknown
+// id is ErrNotFound and nothing changes.
+func (s *Store) setAdminDomains(tx *sql.Tx, adminID int64, role string, ids []int64) error {
+	if role == authz.RoleDomain && len(ids) > 0 {
+		if err := s.checkDomainIDs(ids); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM admin_domains WHERE admin_id=?`, adminID); err != nil {
 		return err
 	}
@@ -84,11 +86,30 @@ func setAdminDomains(tx *sql.Tx, adminID int64, role string, ids []int64) error 
 	}
 	for _, id := range ids {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO admin_domains(admin_id, domain_id) VALUES(?,?)`, adminID, id); err != nil {
-			if isForeignKey(err) {
-				return ErrNotFound // nonexistent domain id
-			}
 			return err
 		}
+	}
+	return nil
+}
+
+// checkDomainIDs returns ErrNotFound unless every id names a domain in the
+// mail DB.
+func (s *Store) checkDomainIDs(ids []int64) error {
+	uniq := map[int64]bool{}
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if !uniq[id] {
+			uniq[id] = true
+			args = append(args, id)
+		}
+	}
+	var n int
+	q := `SELECT count(*) FROM domains WHERE id IN (?` + strings.Repeat(",?", len(args)-1) + `)`
+	if err := s.DB.QueryRow(q, args...).Scan(&n); err != nil {
+		return err
+	}
+	if n != len(args) {
+		return ErrNotFound // nonexistent domain id
 	}
 	return nil
 }
@@ -108,7 +129,7 @@ func (s *Store) CreateAdmin(username, password, role string, domainIDs []int64) 
 	if err != nil {
 		return Admin{}, err
 	}
-	tx, err := s.DB.Begin()
+	tx, err := s.PanelDB.Begin()
 	if err != nil {
 		return Admin{}, err
 	}
@@ -124,7 +145,7 @@ func (s *Store) CreateAdmin(username, password, role string, domainIDs []int64) 
 	if err != nil {
 		return Admin{}, err
 	}
-	if err := setAdminDomains(tx, id, role, domainIDs); err != nil {
+	if err := s.setAdminDomains(tx, id, role, domainIDs); err != nil {
 		return Admin{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -134,14 +155,14 @@ func (s *Store) CreateAdmin(username, password, role string, domainIDs []int64) 
 }
 
 func (s *Store) getAdmin(where string, arg any) (Admin, error) {
-	a, err := scanAdmin(s.DB.QueryRow(`SELECT `+adminCols+` FROM admins WHERE `+where, arg))
+	a, err := scanAdmin(s.PanelDB.QueryRow(`SELECT `+adminCols+` FROM admins WHERE `+where, arg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Admin{}, ErrNotFound
 	}
 	if err != nil {
 		return Admin{}, err
 	}
-	if err := loadAdminDomains(s.DB, &a); err != nil {
+	if err := loadAdminDomains(s.PanelDB, &a); err != nil {
 		return Admin{}, err
 	}
 	return a, nil
@@ -161,7 +182,7 @@ func (s *Store) GetAdminByUsername(u string) (Admin, error) {
 
 // ListAdmins returns all admins ordered by username.
 func (s *Store) ListAdmins() ([]Admin, error) {
-	rows, err := s.DB.Query(`SELECT ` + adminCols + ` FROM admins ORDER BY username`)
+	rows, err := s.PanelDB.Query(`SELECT ` + adminCols + ` FROM admins ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +201,7 @@ func (s *Store) ListAdmins() ([]Admin, error) {
 	}
 	rows.Close()
 	for i := range out {
-		if err := loadAdminDomains(s.DB, &out[i]); err != nil {
+		if err := loadAdminDomains(s.PanelDB, &out[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -201,7 +222,7 @@ func (s *Store) UpdateAdmin(a Admin) error {
 	if !validRole(a.Role) {
 		return ErrInvalidRole
 	}
-	tx, err := s.DB.Begin()
+	tx, err := s.PanelDB.Begin()
 	if err != nil {
 		return err
 	}
@@ -229,7 +250,7 @@ func (s *Store) UpdateAdmin(a Admin) error {
 	if _, err := tx.Exec(`UPDATE admins SET role=?, active=? WHERE id=?`, a.Role, b2i(a.Active), a.ID); err != nil {
 		return err
 	}
-	if err := setAdminDomains(tx, a.ID, a.Role, a.DomainIDs); err != nil {
+	if err := s.setAdminDomains(tx, a.ID, a.Role, a.DomainIDs); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -243,7 +264,7 @@ func (s *Store) SetAdminPassword(id int64, pw, keepSession string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.DB.Begin()
+	tx, err := s.PanelDB.Begin()
 	if err != nil {
 		return err
 	}
@@ -263,7 +284,7 @@ func (s *Store) SetAdminPassword(id int64, pw, keepSession string) error {
 
 // DeleteAdmin removes an admin; the last active super admin is protected.
 func (s *Store) DeleteAdmin(id int64) error {
-	tx, err := s.DB.Begin()
+	tx, err := s.PanelDB.Begin()
 	if err != nil {
 		return err
 	}
@@ -306,7 +327,7 @@ func (s *Store) CheckAdminLogin(username, password string) (Admin, error) {
 	var id int64
 	found := false
 	if err == nil {
-		err = s.DB.QueryRow(`SELECT id, password_hash, active FROM admins WHERE username=?`, u).Scan(&id, &hash, &active)
+		err = s.PanelDB.QueryRow(`SELECT id, password_hash, active FROM admins WHERE username=?`, u).Scan(&id, &hash, &active)
 		if err == nil {
 			found = true
 		} else if !errors.Is(err, sql.ErrNoRows) {

@@ -16,11 +16,36 @@ import (
 	"mailbaa/internal/store"
 )
 
+// openTestStore opens both databases (already migrated by the CLI).
+func openTestStore(t *testing.T, mailPath, panelPath string) *store.Store {
+	t.Helper()
+	d, err := db.Open(mailPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	p, err := db.OpenPanel(panelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return store.New(d, p)
+}
+
 func TestRunMigrate(t *testing.T) {
 	var out bytes.Buffer
-	p := filepath.Join(t.TempDir(), "m.db")
-	if code := run([]string{"migrate", "-db", p}, strings.NewReader(""), &out); code != 0 {
+	dir := t.TempDir()
+	p, pp := filepath.Join(dir, "m.db"), filepath.Join(dir, "panel", "p.db")
+	if code := run([]string{"migrate", "-db", p, "-panel-db", pp}, strings.NewReader(""), &out); code != 0 {
 		t.Fatalf("code %d: %s", code, out.String())
+	}
+	st := openTestStore(t, p, pp)
+	var n int
+	if err := st.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='domains'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("mail DB not migrated: %d %v", n, err)
+	}
+	if err := st.PanelDB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='admins'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("panel DB not migrated: %d %v", n, err)
 	}
 	if code := run([]string{"bogus"}, strings.NewReader(""), &out); code != 2 {
 		t.Fatalf("code %d", code)
@@ -29,26 +54,22 @@ func TestRunMigrate(t *testing.T) {
 
 func TestCLICreateAdmin(t *testing.T) {
 	var out bytes.Buffer
-	p := filepath.Join(t.TempDir(), "a.db")
-	code := run([]string{"admin", "create", "-db", p, "-username", "Root", "-password-stdin", "-role", "super"},
+	dir := t.TempDir()
+	p, pp := filepath.Join(dir, "a.db"), filepath.Join(dir, "p.db")
+	code := run([]string{"admin", "create", "-db", p, "-panel-db", pp, "-username", "Root", "-password-stdin", "-role", "super"},
 		strings.NewReader("password123\r\n"), &out)
 	if code != 0 {
 		t.Fatalf("code %d: %s", code, out.String())
 	}
-	d, err := db.Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	if _, err := store.New(d).CheckAdminLogin("root", "password123"); err != nil {
+	if _, err := openTestStore(t, p, pp).CheckAdminLogin("root", "password123"); err != nil {
 		t.Fatal(err)
 	}
 	// Duplicate and short password fail.
-	if code := run([]string{"admin", "create", "-db", p, "-username", "root", "-password-stdin", "-role", "super"},
+	if code := run([]string{"admin", "create", "-db", p, "-panel-db", pp, "-username", "root", "-password-stdin", "-role", "super"},
 		strings.NewReader("password123\n"), &out); code == 0 {
 		t.Fatal("duplicate accepted")
 	}
-	if code := run([]string{"admin", "create", "-db", p, "-username", "x", "-password-stdin", "-role", "super"},
+	if code := run([]string{"admin", "create", "-db", p, "-panel-db", pp, "-username", "x", "-password-stdin", "-role", "super"},
 		strings.NewReader("short\n"), &out); code == 0 {
 		t.Fatal("short password accepted")
 	}
@@ -56,7 +77,8 @@ func TestCLICreateAdmin(t *testing.T) {
 
 func TestCLICreateDomainAdminWithDomains(t *testing.T) {
 	var out bytes.Buffer
-	p := filepath.Join(t.TempDir(), "a.db")
+	dir := t.TempDir()
+	p, pp := filepath.Join(dir, "a.db"), filepath.Join(dir, "p.db")
 	d, err := db.Open(p)
 	if err != nil {
 		t.Fatal(err)
@@ -64,20 +86,18 @@ func TestCLICreateDomainAdminWithDomains(t *testing.T) {
 	if err := db.Migrate(d); err != nil {
 		t.Fatal(err)
 	}
-	st := store.New(d)
+	st := store.New(d, nil)
 	dom, err := st.CreateDomain(store.Domain{Name: "a.com", Active: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
-	code := run([]string{"admin", "create", "-db", p, "-username", "da", "-password-stdin", "-role", "domain", "-domains", strconv.FormatInt(dom.ID, 10)},
+	code := run([]string{"admin", "create", "-db", p, "-panel-db", pp, "-username", "da", "-password-stdin", "-role", "domain", "-domains", strconv.FormatInt(dom.ID, 10)},
 		strings.NewReader("password123\n"), &out)
 	if code != 0 {
 		t.Fatalf("code %d: %s", code, out.String())
 	}
-	d, _ = db.Open(p)
-	defer d.Close()
-	a, err := store.New(d).GetAdminByUsername("da")
+	a, err := openTestStore(t, p, pp).GetAdminByUsername("da")
 	if err != nil || len(a.DomainIDs) != 1 {
 		t.Fatalf("%+v %v", a, err)
 	}
@@ -85,7 +105,7 @@ func TestCLICreateDomainAdminWithDomains(t *testing.T) {
 
 func TestPrepareServe(t *testing.T) {
 	dir := t.TempDir()
-	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
 	h, closeFn, err := prepare(cfg, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +114,7 @@ func TestPrepareServe(t *testing.T) {
 	if h == nil {
 		t.Fatal("nil handler")
 	}
-	d, _ := db.Open(cfg.DBPath)
-	defer d.Close()
-	if v, _ := store.New(d).GetSetting("hostname"); v != "mail.example.com" {
+	if v, _ := openTestStore(t, cfg.DBPath, cfg.PanelDBPath).GetSetting("hostname"); v != "mail.example.com" {
 		t.Fatalf("hostname = %q", v)
 	}
 	if _, err := os.Stat(cfg.DKIMDir); err != nil {
@@ -107,14 +125,14 @@ func TestPrepareServe(t *testing.T) {
 			t.Fatalf("self-signed %s not created: %v", name, err)
 		}
 	}
-	if _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, DKIMDir: cfg.DKIMDir}, io.Discard); err == nil {
+	if _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, PanelDBPath: cfg.PanelDBPath, DKIMDir: cfg.DKIMDir}, io.Discard); err == nil {
 		t.Fatal("empty hostname accepted")
 	}
 }
 
 func TestPrepareFirstAdminHint(t *testing.T) {
 	dir := t.TempDir()
-	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
 	const hint = "printf '%s\\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super"
 	var out bytes.Buffer
 	_, closeFn, err := prepare(cfg, &out)
@@ -127,7 +145,7 @@ func TestPrepareFirstAdminHint(t *testing.T) {
 	}
 
 	var created bytes.Buffer
-	if code := run([]string{"admin", "create", "-db", cfg.DBPath, "-username", "admin", "-password-stdin", "-role", "super"},
+	if code := run([]string{"admin", "create", "-db", cfg.DBPath, "-panel-db", cfg.PanelDBPath, "-username", "admin", "-password-stdin", "-role", "super"},
 		strings.NewReader("password123\n"), &created); code != 0 {
 		t.Fatalf("admin create: %d %s", code, created.String())
 	}

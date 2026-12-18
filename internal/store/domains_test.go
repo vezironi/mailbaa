@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -10,7 +11,8 @@ import (
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	dir := t.TempDir()
+	d, err := db.Open(filepath.Join(dir, "mail.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,7 +20,15 @@ func newTestStore(t *testing.T) *Store {
 	if err := db.Migrate(d); err != nil {
 		t.Fatal(err)
 	}
-	return New(d)
+	p, err := db.OpenPanel(filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	if err := db.MigratePanel(p); err != nil {
+		t.Fatal(err)
+	}
+	return New(d, p)
 }
 
 func TestCreateDomainLowercases(t *testing.T) {
@@ -122,7 +132,7 @@ func TestDeleteEmptyDomain(t *testing.T) {
 	if _, err := s.DB.Exec(`INSERT INTO aliases(domain_id,source,goto) VALUES(?,?,?)`, d.ID, "x@a.com", "y@b.com"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`INSERT INTO dkim_keys(domain_id,selector,private_pem,public_b64) VALUES(?,?,?,?)`, d.ID, "s", "p", "q"); err != nil {
+	if err := s.AddDKIMKey(d.ID, "s", "p", "q"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteDomain(d.ID); err != nil {
@@ -131,11 +141,14 @@ func TestDeleteEmptyDomain(t *testing.T) {
 	if _, err := s.GetDomain(d.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v", err)
 	}
-	for _, tbl := range []string{"aliases", "dkim_keys"} {
+	for _, q := range []struct {
+		db  *sql.DB
+		tbl string
+	}{{s.DB, "aliases"}, {s.PanelDB, "dkim_keys"}} {
 		var n int
-		s.DB.QueryRow(`SELECT count(*) FROM ` + tbl).Scan(&n)
+		q.db.QueryRow(`SELECT count(*) FROM ` + q.tbl).Scan(&n)
 		if n != 0 {
-			t.Errorf("%s not cascaded", tbl)
+			t.Errorf("%s not removed", q.tbl)
 		}
 	}
 	if err := s.DeleteDomain(d.ID); !errors.Is(err, ErrNotFound) {

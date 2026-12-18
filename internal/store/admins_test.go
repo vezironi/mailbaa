@@ -179,7 +179,7 @@ func TestAdminNonexistentDomainID(t *testing.T) {
 
 func addSession(t *testing.T, s *Store, hash string, adminID int64) {
 	t.Helper()
-	if _, err := s.DB.Exec(`INSERT INTO sessions(token_hash, admin_id, csrf, expires_at) VALUES(?,?,?,?)`,
+	if _, err := s.PanelDB.Exec(`INSERT INTO sessions(token_hash, admin_id, csrf, expires_at) VALUES(?,?,?,?)`,
 		hash, adminID, "csrf", "2099-01-01 00:00:00"); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func addSession(t *testing.T, s *Store, hash string, adminID int64) {
 
 func sessionHashes(t *testing.T, s *Store) map[string]bool {
 	t.Helper()
-	rows, err := s.DB.Query(`SELECT token_hash FROM sessions`)
+	rows, err := s.PanelDB.Query(`SELECT token_hash FROM sessions`)
 	if err != nil {
 		t.Fatal(err)
 	}

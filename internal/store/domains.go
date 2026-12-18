@@ -3,17 +3,26 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"log"
 	"strings"
 
 	"golang.org/x/net/idna"
 	"modernc.org/sqlite"
 )
 
-// Store is the data-access layer; the panel is the only writer of DB.
-type Store struct{ DB *sql.DB }
+// Store is the data-access layer; the panel is the only writer of both
+// databases. DB is the mail DB that Postfix and Dovecot also open (domains,
+// mailboxes, aliases, domain aliases). PanelDB is the panel-only DB (admins,
+// admin_domains, sessions, settings, DKIM keys, Cloudflare tokens, DNS
+// check results).
+type Store struct {
+	DB      *sql.DB
+	PanelDB *sql.DB
+}
 
-// New wraps an open, migrated database.
-func New(db *sql.DB) *Store { return &Store{DB: db} }
+// New wraps the open, migrated mail and panel databases.
+func New(mailDB, panelDB *sql.DB) *Store { return &Store{DB: mailDB, PanelDB: panelDB} }
 
 // Domain is a hosted mail domain. Name is punycode; DisplayName is derived.
 type Domain struct {
@@ -197,8 +206,11 @@ func (s *Store) UpdateDomain(d Domain) error {
 	return nil
 }
 
-// DeleteDomain removes an empty domain (aliases, DKIM keys cascade). A domain
-// that still has mailboxes returns ErrDomainNotEmpty and is left untouched.
+// DeleteDomain removes an empty domain (aliases and domain aliases cascade in
+// the mail DB). A domain that still has mailboxes returns ErrDomainNotEmpty
+// and is left untouched. After the mail DB delete commits, the domain's panel
+// rows (admin_domains, dkim_keys, dns_checks) are removed; if that second step
+// fails the error is returned and logged, but the domain stays deleted.
 func (s *Store) DeleteDomain(id int64) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -218,6 +230,28 @@ func (s *Store) DeleteDomain(id int64) error {
 	}
 	if c, _ := res.RowsAffected(); c == 0 {
 		return ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := s.deletePanelDomainRows(id); err != nil {
+		log.Printf("store: domain %d deleted but its panel rows remain: %v", id, err)
+		return fmt.Errorf("domain deleted, panel cleanup failed: %w", err)
+	}
+	return nil
+}
+
+// deletePanelDomainRows removes everything the panel DB holds for domain id.
+func (s *Store) deletePanelDomainRows(id int64) error {
+	tx, err := s.PanelDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, tbl := range []string{"admin_domains", "dkim_keys", "dns_checks"} {
+		if _, err := tx.Exec(`DELETE FROM `+tbl+` WHERE domain_id=?`, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

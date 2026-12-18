@@ -33,7 +33,8 @@ func (c *testClock) Add(d time.Duration) {
 
 type env struct {
 	t     *testing.T
-	db    *sql.DB
+	db    *sql.DB // mail DB
+	pdb   *sql.DB // panel DB
 	st    *store.Store
 	h     http.Handler
 	clock *testClock
@@ -42,7 +43,8 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	dir := t.TempDir()
+	d, err := db.Open(filepath.Join(dir, "mail.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,14 +52,22 @@ func newEnv(t *testing.T) *env {
 	if err := db.Migrate(d); err != nil {
 		t.Fatal(err)
 	}
-	st := store.New(d)
+	p, err := db.OpenPanel(filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	if err := db.MigratePanel(p); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(d, p)
 	if _, err := st.CreateAdmin("admin", "password123", "super", nil); err != nil {
 		t.Fatal(err)
 	}
 	clk := &testClock{t: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
 	dkimDir := t.TempDir()
-	h := New(Config{DB: d, DKIMDir: dkimDir, Now: clk.Now})
-	return &env{t: t, db: d, st: st, h: h, clock: clk, dkim: dkimDir}
+	h := New(Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now})
+	return &env{t: t, db: d, pdb: p, st: st, h: h, clock: clk, dkim: dkimDir}
 }
 
 func (e *env) do(req *http.Request) *http.Response {
@@ -159,10 +169,10 @@ func TestLoginSuccessSetsCookie(t *testing.T) {
 	}
 	// DB stores sha256 of the token, never the token itself.
 	var n int
-	if err := e.db.QueryRow(`SELECT count(*) FROM sessions WHERE token_hash=?`, c.Value).Scan(&n); err != nil || n != 0 {
+	if err := e.pdb.QueryRow(`SELECT count(*) FROM sessions WHERE token_hash=?`, c.Value).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("raw token stored: %d %v", n, err)
 	}
-	if err := e.db.QueryRow(`SELECT count(*) FROM sessions WHERE token_hash=?`, hashToken(c.Value)).Scan(&n); err != nil || n != 1 {
+	if err := e.pdb.QueryRow(`SELECT count(*) FROM sessions WHERE token_hash=?`, hashToken(c.Value)).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("hashed token not stored: %d %v", n, err)
 	}
 	res = e.get("/", c)
@@ -180,7 +190,7 @@ func TestLoginSuccessSetsCookie(t *testing.T) {
 
 func TestLoginSecureCookieFlag(t *testing.T) {
 	e := newEnv(t)
-	e.h = New(Config{DB: e.db, SecureCookies: true, Now: e.clock.Now})
+	e.h = New(Config{DB: e.db, PanelDB: e.pdb, SecureCookies: true, Now: e.clock.Now})
 	c := e.login()
 	if !c.Secure {
 		t.Fatal("cookie not Secure")
@@ -285,7 +295,7 @@ func TestSessionExpires(t *testing.T) {
 		t.Fatalf("expired session accepted: %d", res.StatusCode)
 	}
 	var n int
-	e.db.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n)
+	e.pdb.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n)
 	if n != 0 {
 		t.Fatalf("expired session not deleted: %d", n)
 	}
@@ -306,7 +316,7 @@ func TestDeactivatedAdminLoggedOut(t *testing.T) {
 		t.Fatalf("inactive admin accepted: %d", res.StatusCode)
 	}
 	var n int
-	e.db.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n)
+	e.pdb.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n)
 	if n != 0 {
 		t.Fatalf("session of inactive admin not deleted: %d", n)
 	}

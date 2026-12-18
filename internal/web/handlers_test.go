@@ -512,7 +512,7 @@ func TestDKIMFailureKeepsDomain(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e.h = New(Config{DB: e.db, DKIMDir: blocker, Now: e.clock.Now})
+	e.h = New(Config{DB: e.db, PanelDB: e.pdb, DKIMDir: blocker, Now: e.clock.Now})
 	s := e.loginAs("admin")
 	res := e.post(s, "/domains", url.Values{"name": {"a.com"}})
 	expectStatus(t, res, http.StatusSeeOther, "create")

@@ -101,17 +101,17 @@ func (s *Server) setCookie(w http.ResponseWriter, name, value, path string, maxA
 // createSession stores a new session and returns its raw token.
 func (s *Server) createSession(adminID int64) (string, error) {
 	now := s.now().UTC()
-	if _, err := s.cfg.DB.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now.Format(dbTimeFormat)); err != nil {
+	if _, err := s.cfg.PanelDB.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now.Format(dbTimeFormat)); err != nil {
 		return "", err
 	}
 	tok := newToken()
-	_, err := s.cfg.DB.Exec(`INSERT INTO sessions(token_hash, admin_id, csrf, expires_at) VALUES(?,?,?,?)`,
+	_, err := s.cfg.PanelDB.Exec(`INSERT INTO sessions(token_hash, admin_id, csrf, expires_at) VALUES(?,?,?,?)`,
 		hashToken(tok), adminID, newToken(), now.Add(sessionTTL).Format(dbTimeFormat))
 	return tok, err
 }
 
 func (s *Server) deleteSession(tokenHash string) error {
-	_, err := s.cfg.DB.Exec(`DELETE FROM sessions WHERE token_hash=?`, tokenHash)
+	_, err := s.cfg.PanelDB.Exec(`DELETE FROM sessions WHERE token_hash=?`, tokenHash)
 	return err
 }
 
@@ -127,7 +127,7 @@ func (s *Server) loadSession(r *http.Request) (*sessionCtx, error) {
 	h := hashToken(c.Value)
 	var adminID int64
 	var csrf, exp string
-	err = s.cfg.DB.QueryRow(`SELECT admin_id, csrf, expires_at FROM sessions WHERE token_hash=?`, h).Scan(&adminID, &csrf, &exp)
+	err = s.cfg.PanelDB.QueryRow(`SELECT admin_id, csrf, expires_at FROM sessions WHERE token_hash=?`, h).Scan(&adminID, &csrf, &exp)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

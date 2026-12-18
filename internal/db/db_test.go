@@ -15,7 +15,7 @@ func TestMigrateCreatesTables(t *testing.T) {
 	if err := Migrate(d); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"domains", "mailboxes", "aliases", "domain_aliases", "admins", "admin_domains", "dkim_keys", "sessions", "settings", "schema_migrations"} {
+	for _, name := range []string{"domains", "mailboxes", "aliases", "domain_aliases", "schema_migrations"} {
 		var n int
 		if err := d.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&n); err != nil {
 			t.Fatal(err)

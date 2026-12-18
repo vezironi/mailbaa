@@ -34,6 +34,9 @@ services:
       - mb-db:/data/db
       - mb-dkim:/data/dkim
       - mb-certs:/data/certs
+      # Panel-only DB (admins, sessions, DKIM private keys, API tokens).
+      # Mounted by no other service.
+      - mb-panel:/data/panel
     mem_limit: 128m
 
   postfix:
@@ -106,6 +109,7 @@ services:
 
 volumes:
   mb-db:
+  mb-panel:
   mb-dkim:
   mb-certs:
   mb-vmail:
