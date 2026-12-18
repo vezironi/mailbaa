@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# End-to-end test of the mailbaa stack (Plan 1, Task 13).
+# End-to-end test of the mailbaa stack (Plan 1, Task 13; DNS wizard and
+# autoconfig steps 11-15: Plan 2, Task 9).
 #
 #   bash test/e2e/e2e.sh        (from the repo root)
 #
 # Brings the stack up under its own compose project with fresh volumes and no
 # published host ports, drives it from a "tester" container (swaks, curl,
-# openssl) on the compose network, and always tears it down with `down -v`.
+# openssl, jq) on the compose network, and always tears it down with `down -v`.
+# A fake Cloudflare API (test/e2e/cfmock) backs the DNS wizard steps.
 # Each step prints PASS/FAIL; the first failure exits non-zero with logs.
 set -Eeuo pipefail
 
@@ -25,7 +27,7 @@ YENI_PW='Yeni-e2e-Pass1'
 GTUBE='XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X'
 
 STEP="setup"
-LOG_SERVICES="panel postfix dovecot rspamd"
+LOG_SERVICES="panel postfix dovecot rspamd cfmock"
 
 cleanup() {
 	local rc=$?
@@ -94,6 +96,22 @@ panel_post() {
 	t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' \
 		-c /tmp/cj -b /tmp/cj "${args[@]}" "https://panel$path"
 }
+# panel_page PATH field=value... ; POSTs and sets PAGE (body) and PAGE_STATUS.
+# Generous timeout: a DNS apply also runs the domain's DNS health check.
+panel_page() {
+	local path="$1" out
+	shift
+	local args=() kv
+	for kv in "$@"; do args+=(--data-urlencode "$kv"); done
+	out="$(t curl -sk --max-time 90 -w '\n%{http_code}' \
+		-c /tmp/cj -b /tmp/cj "${args[@]}" "https://panel$path")" || fail "POST $path: curl failed"
+	PAGE_STATUS="${out##*$'\n'}"
+	PAGE="${out%$'\n'*}"
+}
+# tr_rows KIND: the <tr> blocks of a DNS preview page ($PAGE) of that kind.
+tr_rows() { awk -v k="<tr class=\"kind-$1\">" 'index($0, k) { f = 1 } f { print } f && /<\/tr>/ { f = 0 }' <<<"$PAGE"; }
+count_rows() { grep -c "<tr class=\"kind-$1\">" <<<"$PAGE" || true; }
+cf_dump() { t curl -s --max-time 10 http://cfmock:8080/_dump; }
 
 SESSION_CSRF=""
 create_domain() { # name -> echoes id
@@ -376,5 +394,117 @@ total_mb="$(awk '{
 awk -v t="$total_mb" 'BEGIN { exit !(t > 0 && t < 700) }' ||
 	fail "idle memory ${total_mb} MB is not < 700 MB" "$stats"
 pass "total ${total_mb} MB"
+
+# ---------------------------------------------------------------------------
+# Steps 11-13 drive the DNS wizard against the fake Cloudflare API (cfmock,
+# reached via MAILBAA_CF_API_BASE). Its zone ornek.test starts with one
+# foreign SPF: TXT ornek.test "v=spf1 include:_spf.example.net ~all".
+CF_TOKEN='test-token'
+
+step "11. add Cloudflare token; only its last 4 characters are shown"
+panel_page /cloudflare/tokens "csrf=$SESSION_CSRF" "label=e2e-bad" "token=wrong-token"
+[ "$PAGE_STATUS" = 422 ] || fail "a token Cloudflare refuses was not rejected (HTTP $PAGE_STATUS)" "$PAGE"
+res="$(panel_post /cloudflare/tokens "csrf=$SESSION_CSRF" "label=e2e-cf" "token=$CF_TOKEN")"
+case "$res" in
+"303 "*/cloudflare/tokens) ;;
+*) fail "POST /cloudflare/tokens" "$res" ;;
+esac
+toks="$(panel_get /cloudflare/tokens)"
+ids="$(grep -o '/cloudflare/tokens/[0-9]*/delete' <<<"$toks" | sed 's#[^0-9]##g' || true)"
+[ "$(wc -w <<<"$ids")" -eq 1 ] || fail "expected exactly one stored token" "$toks"
+CF_TOKEN_ID="$ids"
+grep -q 'e2e-cf' <<<"$toks" || fail "token label not listed" "$toks"
+grep -q 'oken</code>' <<<"$toks" || fail "last 4 characters not shown" "$toks"
+if grep -q "$CF_TOKEN" <<<"$toks$(panel_get "/domains/$ORNEK_ID/dns")"; then
+	fail "plain token appears in the panel's HTML" "$toks"
+fi
+pass "token id $CF_TOKEN_ID listed as …oken; wrong token -> 422"
+
+# ---------------------------------------------------------------------------
+step "12. wizard preview (SPF conflict) and apply with merge"
+panel_page "/domains/$ORNEK_ID/dns/preview" "csrf=$SESSION_CSRF" "token_id=$CF_TOKEN_ID"
+[ "$PAGE_STATUS" = 200 ] || fail "preview: HTTP $PAGE_STATUS" "$PAGE"
+plan_hash="$(sed -n 's/.*name="plan_hash" value="\([0-9a-f]*\)".*/\1/p' <<<"$PAGE" | head -n1)"
+[ -n "$plan_hash" ] || fail "preview has no plan_hash" "$PAGE"
+n_create="$(count_rows create)"
+n_conflict="$(count_rows conflict)"
+[ "$n_create" -eq 8 ] && [ "$n_conflict" -eq 1 ] && [ "$(count_rows keep)" -eq 0 ] ||
+	fail "expected 8 create + 1 conflict rows, got create=$n_create conflict=$n_conflict" "$PAGE"
+spf_row="$(tr_rows conflict)"
+grep -qF '<td>TXT</td>' <<<"$spf_row" &&
+	grep -qF 'v=spf1 include:_spf.example.net ~all' <<<"$spf_row" &&
+	grep -qF 'v=spf1 mx include:_spf.example.net ~all' <<<"$spf_row" ||
+	fail "conflict row is not the SPF merge" "$spf_row"
+spf_idx="$(sed -n 's/.*name="choice_\([0-9]*\)" value="merge".*/\1/p' <<<"$spf_row")"
+[ -n "$spf_idx" ] || fail "merge is not offered for the SPF conflict" "$spf_row"
+# Submit like a browser: default-checked update boxes go with the form.
+apply=("csrf=$SESSION_CSRF" "token_id=$CF_TOKEN_ID" "plan_hash=$plan_hash" "choice_$spf_idx=merge")
+for i in $(grep -o 'name="update_[0-9]*" value="1" checked' <<<"$PAGE" | sed 's/[^0-9]*\([0-9]*\).*/\1/' || true); do
+	apply+=("update_$i=1")
+done
+panel_page "/domains/$ORNEK_ID/dns/apply" "${apply[@]}"
+[ "$PAGE_STATUS" = 200 ] || fail "apply: HTTP $PAGE_STATUS" "$PAGE"
+summary="$(grep -o 'Yapılan değişiklik: [0-9]*\. Başarısız: [0-9]*\. Dokunulmayan: [0-9]*\.' <<<"$PAGE" || true)"
+[ "$summary" = "Yapılan değişiklik: 9. Başarısız: 0. Dokunulmayan: 0." ] ||
+	fail "unexpected apply summary '$summary'" "$PAGE"
+DUMP="$(cf_dump)" || fail "GET cfmock /_dump"
+jq_ok() { t jq -e "$2" <<<"$DUMP" >/dev/null || fail "$1" "$DUMP"; }
+jq_ok "MX 10 mail.ornek.test" \
+	'[.[] | select(.type=="MX" and .name=="ornek.test")] | length==1 and .[0].content=="mail.ornek.test" and .[0].priority==10'
+jq_ok "DKIM TXT" \
+	'[.[] | select(.type=="TXT" and (.name|test("^[a-z0-9-]+\\._domainkey\\.ornek\\.test$")) and (.content|startswith("v=DKIM1; k=rsa; p=")))] | length==1'
+jq_ok "DMARC TXT" \
+	'[.[] | select(.type=="TXT" and .name=="_dmarc.ornek.test" and .content=="v=DMARC1; p=quarantine; rua=mailto:postmaster@ornek.test")] | length==1'
+jq_ok "autoconfig/autodiscover CNAMEs" \
+	'([.[] | select(.type=="CNAME")] | map(.name + ">" + .content) | sort) == ["autoconfig.ornek.test>mail.ornek.test","autodiscover.ornek.test>mail.ornek.test"]'
+jq_ok "3 SRV records" \
+	'([.[] | select(.type=="SRV")] | map("\(.name) \(.data.priority) \(.data.weight) \(.data.port) \(.data.target)") | sort) ==
+	["_autodiscover._tcp.ornek.test 0 1 443 autodiscover.ornek.test","_imaps._tcp.ornek.test 0 1 993 mail.ornek.test","_submissions._tcp.ornek.test 0 1 465 mail.ornek.test"]'
+jq_ok "every A/AAAA/CNAME is proxied:false" \
+	'all(.[] | select(.type=="A" or .type=="AAAA" or .type=="CNAME"); .proxied==false)'
+jq_ok "exactly one SPF, merged in place" \
+	'[.[] | select(.type=="TXT" and .name=="ornek.test" and (.content|ascii_downcase|startswith("v=spf1")))] |
+	length==1 and .[0].content=="v=spf1 mx include:_spf.example.net ~all" and .[0].id=="rec0001"'
+jq_ok "9 records, all TTL auto" 'length==9 and all(.[]; .ttl==1)'
+pass "$summary SPF merged: v=spf1 mx include:_spf.example.net ~all"
+
+# ---------------------------------------------------------------------------
+step "13. second preview: nothing to change (idempotent)"
+panel_page "/domains/$ORNEK_ID/dns/preview" "csrf=$SESSION_CSRF" "token_id=$CF_TOKEN_ID"
+[ "$PAGE_STATUS" = 200 ] || fail "preview: HTTP $PAGE_STATUS" "$PAGE"
+n_keep="$(count_rows keep)"
+[ "$n_keep" -eq 9 ] && [ "$(count_rows create)" -eq 0 ] && [ "$(count_rows update)" -eq 0 ] &&
+	[ "$(count_rows conflict)" -eq 0 ] || fail "expected 9 keep rows only (got keep=$n_keep)" "$PAGE"
+grep -qF 'Her şey zaten doğru; yapılacak değişiklik yok.' <<<"$PAGE" || fail "no 'no changes' notice" "$PAGE"
+if grep -qE 'name="(choice|update)_[0-9]+"|<button type="submit">Uygula</button>' <<<"$PAGE"; then
+	fail "second preview still offers changes" "$PAGE"
+fi
+n_after="$(cf_dump | t jq length)"
+[ "$n_after" -eq 9 ] || fail "zone changed by the second preview: $n_after records"
+pass "9 rows 'Zaten doğru', no apply button"
+
+# ---------------------------------------------------------------------------
+step "14. autoconfig over HTTP by Host header"
+ac_status="$(t curl -s --max-time 10 -o /tmp/ac.xml -w '%{http_code}' \
+	-H 'Host: autoconfig.ornek.test' http://panel/mail/config-v1.1.xml)" || fail "autoconfig request failed"
+ac="$(t cat /tmp/ac.xml)"
+[ "$ac_status" = 200 ] || fail "autoconfig.ornek.test: HTTP $ac_status" "$ac"
+grep -q '<port>993</port>' <<<"$ac" && grep -q '<hostname>mail.ornek.test</hostname>' <<<"$ac" ||
+	fail "autoconfig lacks 993 / hostname" "$ac"
+ac_status="$(t curl -s --max-time 10 -o /tmp/ac.xml -w '%{http_code}' \
+	-H 'Host: autoconfig.yok.test' http://panel/mail/config-v1.1.xml)" || fail "autoconfig request failed"
+ac="$(t cat /tmp/ac.xml)"
+[ "$ac_status" = 404 ] || fail "autoconfig.yok.test: HTTP $ac_status, want 404" "$ac"
+if grep -q 'ornek\.test' <<<"$ac"; then fail "404 body leaks a hosted name" "$ac"; fi
+pass "ornek.test -> 200 (993, mail.ornek.test); yok.test -> 404"
+
+# ---------------------------------------------------------------------------
+step "15. no panel secrets outside the panel container"
+for svc in postfix dovecot rspamd; do
+	"${DC[@]}" exec -T "$svc" sh -c 'test ! -e /data/panel' || fail "$svc sees /data/panel"
+done
+logs="$("${DC[@]}" logs --no-color panel 2>&1)" || fail "docker compose logs panel" "$logs"
+if grep -qF "$CF_TOKEN" <<<"$logs"; then fail "the Cloudflare token appears in the panel log"; fi
+pass "postfix/dovecot/rspamd: no /data/panel; token not in panel log"
 
 echo "ALL PASSED"

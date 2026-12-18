@@ -8,6 +8,8 @@ services:
     environment:
       MAILBAA_HOSTNAME: mail.ornek.test
       MAILBAA_ACME: "false"
+      # The DNS wizard talks to the fake Cloudflare API (test/e2e/cfmock).
+      MAILBAA_CF_API_BASE: http://cfmock:8080/client/v4
   postfix:
     ports: !reset []
     environment:
@@ -19,8 +21,12 @@ services:
   rspamd:
     volumes:
       - ./test/e2e/rspamd-greylist.conf:/etc/rspamd/local.d/greylist.conf:ro
+  cfmock:
+    build: ./test/e2e/cfmock
+    image: mailbaa/e2e-cfmock:dev
+    init: true
   tester:
     build: ./test/e2e
     image: mailbaa/e2e-tester:dev
     init: true
-    depends_on: [panel, postfix, dovecot]
+    depends_on: [panel, postfix, dovecot, cfmock]
