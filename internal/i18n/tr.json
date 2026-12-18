@@ -410,5 +410,6 @@
   "settings.security": "Güvenlik",
   "settings.require_2fa": "Tüm yöneticiler için iki adımlı doğrulama zorunlu",
   "settings.require_2fa_hint": "Açıkken 2FA kurmamış bir yönetici, giriş yaptıktan sonra yalnızca 2FA kurulum sayfasını görür.",
-  "admins.reset_2fa": "2FA'yı sıfırla"
+  "admins.reset_2fa": "2FA'yı sıfırla",
+  "twofa.error.locked": "Çok fazla hatalı kod girildi. Bu işlem son denemeden 15 dakika sonra yeniden açılacak."
 }

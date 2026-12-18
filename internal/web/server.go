@@ -71,6 +71,8 @@ type Server struct {
 	app     *http.ServeMux // routes that require a session (and CSRF on unsafe methods)
 	tmpl    map[string]*template.Template
 	limiter *loginLimiter
+	// apiLimiter counts failed API key lookups per IP, apart from logins.
+	apiLimiter *loginLimiter
 
 	applyMu  sync.Mutex
 	applying map[string]bool // DNS apply in progress, by target key
@@ -99,13 +101,15 @@ func New(cfg Config) http.Handler {
 		cfg.Dialer = &net.Dialer{}
 	}
 	s := &Server{
-		cfg:      cfg,
-		store:    store.New(cfg.DB, cfg.PanelDB),
-		now:      cfg.Now,
-		root:     http.NewServeMux(),
-		app:      http.NewServeMux(),
-		limiter:  newLoginLimiter(10, 15*time.Minute),
-		applying: map[string]bool{},
+		cfg:     cfg,
+		store:   store.New(cfg.DB, cfg.PanelDB),
+		now:     cfg.Now,
+		root:    http.NewServeMux(),
+		app:     http.NewServeMux(),
+		limiter: newLoginLimiter(10, 15*time.Minute),
+
+		apiLimiter: newLoginLimiter(10, 15*time.Minute),
+		applying:   map[string]bool{},
 
 		checkMinBudget: 15 * time.Second,
 	}
@@ -128,7 +132,9 @@ func (s *Server) routes() {
 	s.root.HandleFunc("GET /login/2fa", s.handleLogin2FAForm)
 	s.root.HandleFunc("POST /login/2fa", s.handleLogin2FA)
 	// JSON API: bearer API keys only, no cookies, no CSRF (api.go).
-	s.root.Handle("/api/v1/", s.apiRoutes())
+	api := s.apiRoutes()
+	s.root.Handle("/api/v1/", api)
+	s.root.Handle("/api/v1", api)
 	s.root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	// Client auto-configuration (handlers_autoconfig.go); the handler itself
 	// answers 405 for wrong methods.

@@ -132,6 +132,63 @@ Domain sayfasının DKIM bölümünde:
 Bir domainin DKIM anahtarı yoksa (örneğin oluşturulurken bir hata olduysa)
 aynı bölümde **DKIM anahtarı oluştur** düğmesi görünür.
 
+## İki adımlı doğrulama (2FA)
+
+Her yönetici üst menüdeki **Hesabım → 2FA ayarları** sayfasından TOTP tabanlı
+iki adımlı doğrulamayı açabilir. Doğrulama uygulamasıyla (Aegis, Google
+Authenticator, 1Password vb.) QR kodu okutun ve uygulamanın gösterdiği kodla
+onaylayın. Ardından gösterilen 10 kurtarma kodunu saklayın: bunlar yalnızca
+bir kez gösterilir ve her biri bir kez kullanılabilir.
+
+- Girişte şifreden sonra 6 haneli kod (ya da bir kurtarma kodu) istenir. Bu
+  adım 5 dakika ve 5 deneme ile sınırlıdır.
+- 2FA'yı kapatmak ya da yeni kurtarma kodları üretmek için şifre **ve** güncel
+  kod gerekir. Bu sayfalarda 5 hatalı koddan sonra işlem 15 dakika kilitlenir.
+- Süper yönetici **Ayarlar → Güvenlik** bölümünden 2FA'yı tüm yöneticiler için
+  zorunlu yapabilir. 2FA kurmamış bir yönetici giriş yaptıktan sonra yalnızca
+  kurulum sayfasını görür. Telefonunu ve kurtarma kodlarını kaybeden başka bir
+  yöneticinin 2FA'sını **Yöneticiler** sayfasından sıfırlayabilir.
+
+## API
+
+**Hesabım → API anahtarları** bölümünden bir anahtar oluşturun
+(`mb_` ile başlar). Anahtar yalnızca oluşturulduğunda gösterilir; veritabanında
+yalnızca SHA-256 özeti saklanır.
+
+Anahtar, sahibi olan yöneticinin yetkileriyle çalışır. Domain yöneticisinin
+anahtarı yalnızca kendi domainlerini görür; başka bir domain `404` döner.
+İstekler yalnızca `Authorization: Bearer <anahtar>` başlığıyla doğrulanır.
+Panel oturum çerezi API'de geçmez.
+
+```sh
+KEY=mb_0123456789abcdef0123456789abcdef
+curl -H "Authorization: Bearer $KEY" https://mail.example.com/api/v1/domains
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"local_part":"ali","password":"Uzun-Bir-Sifre1","display_name":"Ali","quota_mib":1024}' \
+  https://mail.example.com/api/v1/domains/1/mailboxes
+```
+
+| Uç nokta | Açıklama |
+|---|---|
+| `GET /api/v1/domains` | Erişilebilen domainler |
+| `GET /api/v1/domains/{id}/mailboxes` | Domainin posta kutuları |
+| `POST /api/v1/domains/{id}/mailboxes` | `{local_part, password, display_name, quota_mib}` → `201` |
+| `DELETE /api/v1/mailboxes/{id}` | Posta kutusunu ve Maildir'ını siler → `204` |
+| `POST /api/v1/domains/{id}/aliases` | `{source_local, goto: [...]}` (boş `source_local`: catch-all) → `201` |
+| `DELETE /api/v1/aliases/{id}` | Takma adı siler → `204` |
+
+Hatalar `{"error":"<kod>"}` biçiminde döner:
+
+| Durum | Kod |
+|---|---|
+| `400` | `bad_request` |
+| `401` | `unauthorized` |
+| `403` | `2fa_required` (2FA zorunluyken anahtar sahibinde 2FA yoksa) |
+| `404` | `not_found` |
+| `409` | `exists` |
+| `422` | Doğrulama hatası; örneğin `password_too_short`, `invalid_address` |
+| `429` | `rate_limited` (aynı IP'den 15 dakikada 10 geçersiz anahtar) |
+
 ## Ortam değişkenleri
 
 `.env` dosyasına ya da komut satırına yazılır.

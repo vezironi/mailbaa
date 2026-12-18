@@ -3,6 +3,7 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTOTPStateLifecycle(t *testing.T) {
@@ -93,5 +94,48 @@ func TestRecoveryCodesStore(t *testing.T) {
 	}
 	if ok, _ := s.UseRecoveryCode(a.ID, plain[0]); ok {
 		t.Fatal("old code accepted after regenerate")
+	}
+}
+
+func TestTOTPFailureLock(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAdmin("ali", "password123", "super", nil)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		if ok, err := s.ReserveTOTPAttempt(a.ID, now.Add(time.Duration(i)*time.Minute)); err != nil || !ok {
+			t.Fatalf("attempt %d: %v %v", i, ok, err)
+		}
+	}
+	last := now.Add(4 * time.Minute)
+	if ok, _ := s.ReserveTOTPAttempt(a.ID, last.Add(14*time.Minute)); ok {
+		t.Fatal("6th attempt within 15 minutes allowed")
+	}
+	if ok, _ := s.ReserveTOTPAttempt(a.ID, last.Add(15*time.Minute+time.Second)); !ok {
+		t.Fatal("still locked 15 minutes after the last failure")
+	}
+	// Success clears the counter.
+	if err := s.ClearTOTPFailures(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if ok, _ := s.ReserveTOTPAttempt(a.ID, last.Add(16*time.Minute)); !ok {
+			t.Fatalf("after clear, attempt %d refused", i)
+		}
+	}
+}
+
+func TestPasswordChangeEndsPending2FA(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAdmin("ali", "password123", "super", nil)
+	if _, err := s.PanelDB.Exec(`INSERT INTO pending_2fa(token_hash, admin_id, expires_at) VALUES('h',?,'2999-01-01T00:00:00Z')`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAdminPassword(a.ID, "newpassword1", ""); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	s.PanelDB.QueryRow(`SELECT count(*) FROM pending_2fa`).Scan(&n)
+	if n != 0 {
+		t.Fatal("pending 2FA login survived the password change")
 	}
 }

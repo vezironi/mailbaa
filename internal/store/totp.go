@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -220,4 +221,45 @@ func (s *Store) RecoveryCodesLeft(adminID int64) (int, error) {
 	var n int
 	err := s.PanelDB.QueryRow(`SELECT count(*) FROM recovery_codes WHERE admin_id=? AND used_at IS NULL`, adminID).Scan(&n)
 	return n, err
+}
+
+const (
+	// TOTPMaxFailures second-factor failures on the logged-in 2FA pages lock
+	// those actions until TOTPLockout after the last failure.
+	TOTPMaxFailures = 5
+	TOTPLockout     = 15 * time.Minute
+)
+
+// ReserveTOTPAttempt counts one second-factor attempt of a logged-in admin
+// before it is checked, so parallel requests cannot exceed the budget. A
+// counter whose last failure is older than TOTPLockout starts over. It
+// reports false while the admin is locked; on a correct code the caller
+// calls ClearTOTPFailures.
+func (s *Store) ReserveTOTPAttempt(adminID int64, now time.Time) (bool, error) {
+	ts := now.UTC().Format(timeFormat)
+	stale := now.UTC().Add(-TOTPLockout).Format(timeFormat)
+	tx, err := s.PanelDB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE admins SET totp_fails=0 WHERE id=? AND totp_fail_last<?`, adminID, stale); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE admins SET totp_fails=totp_fails+1, totp_fail_last=? WHERE id=? AND totp_fails<?`,
+		ts, adminID, TOTPMaxFailures)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, tx.Commit()
+}
+
+// ClearTOTPFailures resets the failure counter after a correct code.
+func (s *Store) ClearTOTPFailures(adminID int64) error {
+	_, err := s.PanelDB.Exec(`UPDATE admins SET totp_fails=0, totp_fail_last='' WHERE id=?`, adminID)
+	return err
 }

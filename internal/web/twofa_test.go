@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"mailbaa/internal/i18n"
 	"mailbaa/internal/totp"
 )
 
@@ -188,7 +189,7 @@ func TestRegenerateRecoveryCodesInvalidatesOld(t *testing.T) {
 	s := e.loginAs("admin")
 	secret, codes := e.enable2FA(s)
 	e.clock.Add(time.Minute)
-	page := expectStatus(t, e.post(s, "/account/2fa/recovery", url.Values{"code": {totp.Code(secret, e.clock.Now())}}), 200, "regenerate")
+	page := expectStatus(t, e.post(s, "/account/2fa/recovery", url.Values{"password": {"password123"}, "code": {totp.Code(secret, e.clock.Now())}}), 200, "regenerate")
 	fresh := recoveryRe.FindAllString(page, -1)
 	if len(fresh) != 10 {
 		t.Fatalf("fresh codes: %d", len(fresh))
@@ -290,4 +291,82 @@ func TestSuperCanReset2FA(t *testing.T) {
 	if res := e.postLogin("dadmin", "password123", ""); cookie(res, sessionCookie) == nil {
 		t.Fatal("2FA still required after reset")
 	}
+}
+
+// postHalf posts a code to /login/2fa without the GET (the CSRF token is
+// the login cookie's value).
+func (e *env) postHalf(half, lc *http.Cookie, code string) *http.Response {
+	f := url.Values{"code": {code}, "csrf": {lc.Value}}
+	req := httptest.NewRequest("POST", "/login/2fa", strings.NewReader(f.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(half)
+	req.AddCookie(lc)
+	return e.do(req)
+}
+
+func TestHalfSessionSixthAttemptRefused(t *testing.T) {
+	e := newEnv(t)
+	s := e.loginAs("admin")
+	secret, _ := e.enable2FA(s)
+	e.clock.Add(time.Minute)
+	half, lc := e.passwordStep("admin")
+	for i := 0; i < 5; i++ {
+		if res := e.postHalf(half, lc, "000000"); cookie(res, sessionCookie) != nil {
+			t.Fatal("session from a wrong code")
+		}
+	}
+	res := e.postHalf(half, lc, totp.Code(secret, e.clock.Now()))
+	if c := cookie(res, sessionCookie); c != nil && c.MaxAge >= 0 {
+		t.Fatal("valid code accepted as the 6th attempt")
+	}
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/login" {
+		t.Fatalf("6th attempt: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+func TestAccount2FALockout(t *testing.T) {
+	for _, action := range []string{"/account/2fa/recovery", "/account/2fa/disable"} {
+		t.Run(action, func(t *testing.T) {
+			e := newEnv(t)
+			s := e.loginAs("admin")
+			secret, _ := e.enable2FA(s)
+			e.clock.Add(time.Minute)
+			// Password is required too.
+			expectStatus(t, e.post(s, action, url.Values{"password": {"wrong-pass"}, "code": {totp.Code(secret, e.clock.Now())}}), 422, "wrong password")
+			for i := 0; i < 5; i++ {
+				expectStatus(t, e.post(s, action, url.Values{"password": {"password123"}, "code": {"000000"}}), 422, "wrong code")
+			}
+			page := expectStatus(t, e.post(s, action, url.Values{"password": {"password123"}, "code": {totp.Code(secret, e.clock.Now())}}), 429, "locked")
+			if !strings.Contains(page, i18n.T("tr", "twofa.error.locked")) {
+				t.Fatalf("no lock message:\n%s", page)
+			}
+			e.clock.Add(15*time.Minute + time.Second)
+			res := e.post(s, action, url.Values{"password": {"password123"}, "code": {totp.Code(secret, e.clock.Now())}})
+			if res.StatusCode != 200 && res.StatusCode != 303 {
+				t.Fatalf("after lockout: %d %s", res.StatusCode, body(t, res))
+			}
+		})
+	}
+}
+
+func TestSetupConfirmLockout(t *testing.T) {
+	e := newEnv(t)
+	s := e.loginAs("admin")
+	page := expectStatus(t, e.get("/account/2fa", s.c), 200, "setup")
+	secret, _ := totp.DecodeSecret(secretRe.FindStringSubmatch(page)[1])
+	for i := 0; i < 5; i++ {
+		expectStatus(t, e.post(s, "/account/2fa/enable", url.Values{"code": {"000000"}}), 422, "wrong")
+	}
+	expectStatus(t, e.post(s, "/account/2fa/enable", url.Values{"code": {totp.Code(secret, e.clock.Now())}}), 429, "locked")
+}
+
+func TestSuperCannotResetOwn2FA(t *testing.T) {
+	e := newEnv(t)
+	s := e.loginAs("admin")
+	e.enable2FA(s)
+	page := expectStatus(t, e.get("/admins", s.c), 200, "admins")
+	if strings.Contains(page, "/2fa/reset") {
+		t.Fatal("reset button shown on own row")
+	}
+	expectStatus(t, e.post(s, "/admins/1/2fa/reset", nil), 403, "self reset")
 }

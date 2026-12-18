@@ -16,7 +16,8 @@
   {{$row := .}}
   <tr>
     <td>{{.Admin.Username}}{{if .Self}} <span class="muted">({{t $.Lang "admins.you"}})</span>{{end}}
-      {{if .Admin.TOTPEnabled}}<br><span class="badge badge-ok">{{t $.Lang "twofa.on"}}</span>
+      {{if .Admin.TOTPEnabled}}<br><span class="badge badge-ok">{{t $.Lang "twofa.on"}}</span>{{end}}
+      {{if and .Admin.TOTPEnabled (not .Self)}}
       <form method="post" action="/admins/{{.Admin.ID}}/2fa/reset" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <button type="submit">{{t $.Lang "admins.reset_2fa"}}</button>

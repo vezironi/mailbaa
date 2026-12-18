@@ -59,6 +59,14 @@ func (l *loginLimiter) reserve(ip string, now time.Time) bool {
 	return true
 }
 
+// blocked reports whether ip has used up its failure budget, without
+// taking a slot.
+func (l *loginLimiter) blocked(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.prune(ip, now)) >= l.max
+}
+
 // release gives back a slot taken by reserve at the given time.
 func (l *loginLimiter) release(ip string, at time.Time) {
 	l.mu.Lock()

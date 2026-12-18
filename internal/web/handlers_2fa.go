@@ -366,7 +366,15 @@ func (s *Server) handleAccount2FAEnable(w http.ResponseWriter, r *http.Request) 
 		redirect(w, r, "/account/2fa") // shows a fresh secret
 		return
 	}
-	step, ok := totp.Verify(sec, r.PostFormValue("code"), s.now(), st.LastStep)
+	var step int64
+	ok, done := s.guardCode(w, r, func() (bool, error) {
+		var ok bool
+		step, ok = totp.Verify(sec, r.PostFormValue("code"), s.now(), st.LastStep)
+		return ok, nil
+	})
+	if done {
+		return
+	}
 	if !ok {
 		s.renderTwoFA(w, r, http.StatusUnprocessableEntity, twoFAPage{Error: "twofa.error.code"})
 		return
@@ -409,25 +417,81 @@ func (s *Server) checkOwnPassword(w http.ResponseWriter, r *http.Request, pw str
 	return true, false
 }
 
+// guardCode runs a second-factor check of the logged-in admin under two
+// budgets: the per-admin lock in the panel DB (TOTPMaxFailures failures,
+// then locked until TOTPLockout after the last one; the attempt is counted
+// before the check, so parallel requests cannot exceed it) and the per-IP
+// login limiter. A failure keeps both counts; success clears the admin's
+// counter. On done the response has been written (locked 429, rate
+// limited 429, or 500).
+func (s *Server) guardCode(w http.ResponseWriter, r *http.Request, check func() (bool, error)) (ok, done bool) {
+	me, _ := adminFrom(r)
+	ip, at := clientIP(r), s.now()
+	if !s.limiter.reserve(ip, at) {
+		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+		return false, true
+	}
+	allowed, err := s.store.ReserveTOTPAttempt(me.ID, at)
+	if err != nil || !allowed {
+		s.limiter.release(ip, at)
+		if err != nil {
+			s.serverError(w, r, err)
+		} else {
+			s.renderTwoFA(w, r, http.StatusTooManyRequests, twoFAPage{Error: "twofa.error.locked"})
+		}
+		return false, true
+	}
+	ok, err = check()
+	if err != nil {
+		s.limiter.release(ip, at)
+		s.serverError(w, r, err)
+		return false, true
+	}
+	if !ok {
+		return false, false
+	}
+	s.limiter.release(ip, at)
+	if err := s.store.ClearTOTPFailures(me.ID); err != nil {
+		s.serverError(w, r, err)
+		return false, true
+	}
+	return true, false
+}
+
+// passwordAndCode checks the password, then the second factor under
+// guardCode (TOTP only unless anyCode allows a recovery code). On false
+// the error page or response has been written.
+func (s *Server) passwordAndCode(w http.ResponseWriter, r *http.Request, anyCode bool) bool {
+	me, _ := adminFrom(r)
+	ok, done := s.checkOwnPassword(w, r, r.PostFormValue("password"))
+	if done {
+		return false
+	}
+	if !ok {
+		s.renderTwoFA(w, r, http.StatusUnprocessableEntity, twoFAPage{Error: "account.error.old_password"})
+		return false
+	}
+	ok, done = s.guardCode(w, r, func() (bool, error) {
+		if anyCode {
+			return s.checkSecondFactor(me.ID, r.PostFormValue("code"))
+		}
+		return s.checkTOTP(me.ID, r.PostFormValue("code"))
+	})
+	if done {
+		return false
+	}
+	if !ok {
+		s.renderTwoFA(w, r, http.StatusUnprocessableEntity, twoFAPage{Error: "twofa.error.code"})
+		return false
+	}
+	return true
+}
+
 // POST /account/2fa/disable — needs the password and a current code (or a
 // recovery code).
 func (s *Server) handleAccount2FADisable(w http.ResponseWriter, r *http.Request) {
 	me, _ := adminFrom(r)
-	ok, done := s.checkOwnPassword(w, r, r.PostFormValue("password"))
-	if done {
-		return
-	}
-	if !ok {
-		s.renderTwoFA(w, r, http.StatusUnprocessableEntity, twoFAPage{Error: "account.error.old_password"})
-		return
-	}
-	ok, err := s.checkSecondFactor(me.ID, r.PostFormValue("code"))
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if !ok {
-		s.renderTwoFA(w, r, http.StatusUnprocessableEntity, twoFAPage{Error: "twofa.error.code"})
+	if !s.passwordAndCode(w, r, true) {
 		return
 	}
 	if err := s.store.DisableTOTP(me.ID); err != nil {
@@ -438,16 +502,10 @@ func (s *Server) handleAccount2FADisable(w http.ResponseWriter, r *http.Request)
 }
 
 // POST /account/2fa/recovery — a new set of recovery codes (the old set
-// stops working); needs a current code.
+// stops working); needs the password and a current TOTP code.
 func (s *Server) handleAccount2FARecovery(w http.ResponseWriter, r *http.Request) {
 	me, _ := adminFrom(r)
-	ok, err := s.checkTOTP(me.ID, r.PostFormValue("code"))
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if !ok {
-		s.renderTwoFA(w, r, http.StatusUnprocessableEntity, twoFAPage{Error: "twofa.error.code"})
+	if !s.passwordAndCode(w, r, false) {
 		return
 	}
 	plain, hashes, ok := s.newRecoveryCodes(w, r)
@@ -462,13 +520,18 @@ func (s *Server) handleAccount2FARecovery(w http.ResponseWriter, r *http.Request
 }
 
 // POST /admins/{id}/2fa/reset — super admins turn off another admin's 2FA
-// (lost device and recovery codes).
+// (lost device and recovery codes). Their own 2FA goes through
+// /account/2fa/disable, which needs the password and a code (403 here).
 func (s *Server) handleAdmin2FAReset(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSuper(w, r) {
 		return
 	}
 	a, ok := s.targetAdmin(w, r)
 	if !ok {
+		return
+	}
+	if a.ID == principal(r).AdminID {
+		s.httpError(w, r, http.StatusForbidden, "error.forbidden")
 		return
 	}
 	if err := s.store.DisableTOTP(a.ID); errors.Is(err, store.ErrNotFound) {

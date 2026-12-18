@@ -23,6 +23,8 @@
   <h2>{{t .Lang "twofa.regenerate_title"}}</h2>
   <form method="post" action="/account/2fa/recovery" class="grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="regen_password">{{t .Lang "account.old_password"}}</label>
+    <input id="regen_password" name="password" type="password" autocomplete="current-password" required>
     <label for="regen_code">{{t .Lang "twofa.current_code"}}</label>
     <input id="regen_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
     <button type="submit">{{t .Lang "twofa.regenerate"}}</button>

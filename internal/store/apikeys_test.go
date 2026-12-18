@@ -48,3 +48,26 @@ func TestAPIKeys(t *testing.T) {
 		t.Fatalf("deleted key: %v", err)
 	}
 }
+
+func TestAPIKeyLastUsedThrottled(t *testing.T) {
+	s := newTestStore(t)
+	a, _ := s.CreateAdmin("ali", "password123", "super", nil)
+	_, raw, _ := s.CreateAPIKey(a.ID, "k")
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{now, "2026-12-18T10:00:00Z"},
+		{now.Add(59 * time.Second), "2026-12-18T10:00:00Z"},
+		{now.Add(60 * time.Second), "2026-12-18T10:01:00Z"},
+	} {
+		if _, err := s.LookupAPIKey(raw, tc.at); err != nil {
+			t.Fatal(err)
+		}
+		keys, _ := s.ListAPIKeys(a.ID)
+		if keys[0].LastUsedAt != tc.want {
+			t.Fatalf("at %v: last_used %q want %q", tc.at, keys[0].LastUsedAt, tc.want)
+		}
+	}
+}

@@ -214,3 +214,46 @@ func TestAPIKeyScopedToDomainAdmin(t *testing.T) {
 		t.Fatalf("delete again: %d", res.StatusCode)
 	}
 }
+
+func TestAPIValidKeysDoNotConsumeBudget(t *testing.T) {
+	e := newEnv(t)
+	s := e.loginAs("admin")
+	key := e.createAPIKey(s, "k")
+	for i := 0; i < 9; i++ {
+		e.api("GET", "/api/v1/domains", "mb_00000000000000000000000000000000", "")
+	}
+	for i := 0; i < 20; i++ {
+		if res, _, _ := e.api("GET", "/api/v1/domains", key, ""); res.StatusCode != 200 {
+			t.Fatalf("valid request %d: %d", i, res.StatusCode)
+		}
+	}
+	// API failures use their own budget: web login still works.
+	e.api("GET", "/api/v1/domains", "mb_00000000000000000000000000000000", "")
+	if res, _, _ := e.api("GET", "/api/v1/domains", "mb_00000000000000000000000000000000", ""); res.StatusCode != 429 {
+		t.Fatalf("11th bad key: %d", res.StatusCode)
+	}
+	if res := e.postLogin("admin", "password123", ""); cookie(res, sessionCookie) == nil {
+		t.Fatal("API failures blocked the web login")
+	}
+	// A blocked IP gets 429 even for a valid key (no oracle).
+	if res, _, _ := e.api("GET", "/api/v1/domains", key, ""); res.StatusCode != 429 {
+		t.Fatalf("valid key from blocked IP: %d", res.StatusCode)
+	}
+}
+
+func TestAPIBearerCaseAndBarePath(t *testing.T) {
+	e := newEnv(t)
+	s := e.loginAs("admin")
+	key := e.createAPIKey(s, "k")
+	req := httptest.NewRequest("GET", "/api/v1/domains", nil)
+	req.Header.Set("Authorization", "bearer "+key)
+	if res := e.do(req); res.StatusCode != 200 {
+		t.Fatalf("lowercase bearer: %d", res.StatusCode)
+	}
+	if res, obj, _ := e.api("GET", "/api/v1", "", ""); res.StatusCode != 401 || obj["error"] != "unauthorized" {
+		t.Fatalf("/api/v1 without key: %d %v", res.StatusCode, obj)
+	}
+	if res, obj, _ := e.api("GET", "/api/v1", key, ""); res.StatusCode != 404 || obj["error"] != "not_found" {
+		t.Fatalf("/api/v1 with key: %d %v", res.StatusCode, obj)
+	}
+}

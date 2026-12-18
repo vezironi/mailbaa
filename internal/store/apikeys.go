@@ -24,6 +24,9 @@ type APIKey struct {
 const (
 	apiKeyPrefix   = "mb_"
 	maxAPIKeyLabel = 64
+	// lastUsedEvery limits last_used_at writes to one per key per minute.
+	lastUsedEvery = time.Minute
+	timeFormat    = "2006-01-02T15:04:05Z"
 )
 
 // HashAPIKey is the stored form of a raw key.
@@ -97,8 +100,8 @@ func (s *Store) DeleteAPIKey(id, adminID int64) error {
 	return nil
 }
 
-// LookupAPIKey returns the owner of a raw key and records the use, or
-// ErrNotFound. The caller must still check that the owner is active.
+// LookupAPIKey returns the owner of a raw key and records the use (at most
+// once a minute), or ErrNotFound. The caller must still check that the owner is active.
 func (s *Store) LookupAPIKey(raw string, now time.Time) (int64, error) {
 	if !strings.HasPrefix(raw, apiKeyPrefix) {
 		return 0, ErrNotFound
@@ -112,7 +115,8 @@ func (s *Store) LookupAPIKey(raw string, now time.Time) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.PanelDB.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, now.UTC().Format("2006-01-02T15:04:05Z"), id); err != nil {
+	if _, err := s.PanelDB.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<=?)`,
+		now.UTC().Format(timeFormat), id, now.UTC().Add(-lastUsedEvery).Format(timeFormat)); err != nil {
 		return 0, err
 	}
 	return adminID, nil

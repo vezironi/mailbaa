@@ -260,7 +260,7 @@ func (s *Store) UpdateAdmin(a Admin) error {
 }
 
 // SetAdminPassword replaces the admin's password hash and ends all of the
-// admin's panel sessions except the one whose token hash is keepSession
+// admin's pending 2FA logins and panel sessions except the one whose token hash is keepSession
 // (empty: end them all), so a changed password locks out old logins.
 func (s *Store) SetAdminPassword(id int64, pw, keepSession string) error {
 	hash, err := passwd.Hash(pw)
@@ -280,6 +280,10 @@ func (s *Store) SetAdminPassword(id int64, pw, keepSession string) error {
 		return ErrNotFound
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE admin_id=? AND token_hash<>?`, id, keepSession); err != nil {
+		return err
+	}
+	// A half-finished 2FA login was started with the old password.
+	if _, err := tx.Exec(`DELETE FROM pending_2fa WHERE admin_id=?`, id); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -30,7 +30,9 @@ func (s *Server) apiRoutes() http.Handler {
 	m.HandleFunc("DELETE /api/v1/mailboxes/{id}", s.apiMailboxDelete)
 	m.HandleFunc("POST /api/v1/domains/{id}/aliases", s.apiAliasCreate)
 	m.HandleFunc("DELETE /api/v1/aliases/{id}", s.apiAliasDelete)
-	m.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) { apiError(w, http.StatusNotFound, "not_found") })
+	notFound := func(w http.ResponseWriter, r *http.Request) { apiError(w, http.StatusNotFound, "not_found") }
+	m.HandleFunc("/api/v1/", notFound)
+	m.HandleFunc("/api/v1", notFound)
 	return s.withAPIKey(m)
 }
 
@@ -46,27 +48,41 @@ func apiError(w http.ResponseWriter, status int, code string) {
 	apiJSON(w, status, map[string]string{"error": code})
 }
 
-// withAPIKey authenticates the bearer key. Presented keys that are wrong
-// count against the per-IP login failure budget.
+// bearerToken returns the token of an "Authorization: Bearer <token>"
+// header; the scheme is case-insensitive (RFC 9110).
+func bearerToken(r *http.Request) string {
+	scheme, tok, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
+// withAPIKey authenticates the bearer key. Unknown keys count against a
+// per-IP failure budget of their own (apiLimiter, not the login one); valid
+// keys use no slot. An IP over budget gets 429 before any lookup, so it
+// cannot keep testing keys.
 func (s *Server) withAPIKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		key = strings.TrimSpace(key)
-		if !ok || key == "" {
+		key := bearerToken(r)
+		if key == "" {
 			apiError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 		ip, at := clientIP(r), s.now()
-		if !s.limiter.reserve(ip, at) {
+		if s.apiLimiter.blocked(ip, at) {
 			apiError(w, http.StatusTooManyRequests, "rate_limited")
 			return
 		}
 		adminID, err := s.store.LookupAPIKey(key, at)
 		if errors.Is(err, store.ErrNotFound) {
-			apiError(w, http.StatusUnauthorized, "unauthorized") // the slot stays used
+			if !s.apiLimiter.reserve(ip, at) {
+				apiError(w, http.StatusTooManyRequests, "rate_limited")
+				return
+			}
+			apiError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		s.limiter.release(ip, at)
 		if err != nil {
 			s.apiInternal(w, r, err)
 			return
