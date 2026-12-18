@@ -54,7 +54,9 @@ type handler struct {
 	hostname string
 }
 
-func notFound(w http.ResponseWriter) {
+// NotFound writes the constant 404 used for every refusal (no-store).
+func NotFound(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
 	io.WriteString(w, notFoundBody)
@@ -101,7 +103,7 @@ func (h *handler) thunderbird(w http.ResponseWriter, r *http.Request) {
 	if addr := r.URL.Query().Get("emailaddress"); addr != "" {
 		_, d, ok := h.address(addr)
 		if !ok {
-			notFound(w)
+			NotFound(w)
 			return
 		}
 		domain = d
@@ -112,12 +114,12 @@ func (h *handler) thunderbird(w http.ResponseWriter, r *http.Request) {
 		}
 		rest, ok := strings.CutPrefix(strings.ToLower(host), "autoconfig.")
 		if !ok {
-			notFound(w)
+			NotFound(w)
 			return
 		}
 		d, _, err := store.NormalizeDomain(rest)
 		if err != nil || !h.lookup(d) {
-			notFound(w)
+			NotFound(w)
 			return
 		}
 		domain = d
@@ -196,7 +198,7 @@ func (h *handler) autodiscover(w http.ResponseWriter, r *http.Request) {
 	}
 	addr, _, ok := h.address(req.EMailAddress)
 	if !ok {
-		notFound(w)
+		NotFound(w)
 		return
 	}
 	proto := func(typ string, port int) poxProtocol {
@@ -318,7 +320,7 @@ func xmlEscape(s string) string {
 func (h *handler) mobileconfig(w http.ResponseWriter, r *http.Request) {
 	addr, domain, ok := h.address(r.URL.Query().Get("email"))
 	if !ok {
-		notFound(w)
+		NotFound(w)
 		return
 	}
 	profileUUID := uuidV5(profileNamespace, "profile:"+addr)

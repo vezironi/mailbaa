@@ -115,6 +115,12 @@ func (s *Server) routes() {
 	s.root.HandleFunc("GET /login", s.handleLoginForm)
 	s.root.HandleFunc("POST /login", s.handleLogin)
 	s.root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	// Client auto-configuration (handlers_autoconfig.go); the handler itself
+	// answers 405 for wrong methods.
+	ac := AutoconfigHandler(s.store)
+	for _, p := range autoconfigPaths {
+		s.root.Handle(p, ac)
+	}
 	s.root.Handle("/", s.withSession(s.requireCSRF(s.app)))
 
 	s.app.HandleFunc("POST /logout", s.handleLogout)
