@@ -66,10 +66,11 @@ services:
     image: mailbaa/dovecot:dev
     environment:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
+    # ManageSieve (4190) listens only inside the compose network: Sieve
+    # filters (redirect/vacation) come in a later version.
     ports:
       - "143:143"
       - "993:993"
-      - "4190:4190"
     volumes:
       - mb-db:/data/db
       - mb-certs:/data/certs:ro
