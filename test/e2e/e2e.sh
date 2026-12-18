@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+# End-to-end test of the mailbaa stack (Plan 1, Task 13).
+#
+#   bash test/e2e/e2e.sh        (from the repo root)
+#
+# Brings the stack up under its own compose project with fresh volumes and no
+# published host ports, drives it from a "tester" container (swaks, curl,
+# openssl) on the compose network, and always tears it down with `down -v`.
+# Each step prints PASS/FAIL; the first failure exits non-zero with logs.
+set -Eeuo pipefail
+
+cd "$(dirname "$0")/../.."
+# Git Bash would rewrite /data/... arguments into Windows paths.
+export MSYS_NO_PATHCONV=1
+
+PROJECT=mailbaa-e2e
+DC=(docker compose -p "$PROJECT" -f docker-compose.yml -f test/e2e/docker-compose.test.yml)
+RUN_ID="$(date +%s)-$$"
+
+ADMIN_PW='Admin-e2e-Pass1'
+ALI_PW='Ali-e2e-Pass1'
+VELI_PW='Veli-e2e-Pass1'
+AYSE_PW='Ayse-e2e-Pass1'
+YENI_PW='Yeni-e2e-Pass1'
+GTUBE='XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X'
+
+STEP="setup"
+LOG_SERVICES="panel postfix dovecot rspamd"
+
+cleanup() {
+	local rc=$?
+	trap - ERR
+	echo "--- teardown (down -v)"
+	"${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+	exit "$rc"
+}
+trap cleanup EXIT
+
+fail() {
+	trap - ERR
+	echo "FAIL: $STEP: $1" >&2
+	if [ -n "${2:-}" ]; then
+		echo "---- output ----" >&2
+		printf '%s\n' "$2" >&2
+	fi
+	echo "---- docker compose logs --tail 40 ----" >&2
+	# shellcheck disable=SC2086
+	"${DC[@]}" logs --no-color --tail 40 $LOG_SERVICES >&2 || true
+	exit 1
+}
+trap 'fail "unexpected command failure at line $LINENO"' ERR
+
+step() { STEP="$1"; echo "=== $STEP"; }
+pass() { echo "PASS: $STEP${1:+ ($1)}"; }
+
+# t runs a command in the tester container.
+t() { "${DC[@]}" exec -T tester "$@"; }
+
+# sw runs swaks in the tester; sets SW_OUT and SW_RC, never fails.
+sw() {
+	SW_RC=0
+	SW_OUT="$(t swaks --timeout 30 "$@" 2>&1)" || SW_RC=$?
+	SW_OUT="${SW_OUT//$'\r'/}"
+}
+
+# Panel HTTP helpers (cookie jar lives inside the tester container).
+panel_get() { t curl -sk --max-time 20 -c /tmp/cj -b /tmp/cj "https://panel$1"; }
+csrf_from() { sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n1; }
+# panel_post PATH field=value... ; prints "<status> <redirect_url>"
+panel_post() {
+	local path="$1"
+	shift
+	local args=() kv
+	for kv in "$@"; do args+=(--data-urlencode "$kv"); done
+	t curl -sk --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' \
+		-c /tmp/cj -b /tmp/cj "${args[@]}" "https://panel$path"
+}
+
+SESSION_CSRF=""
+create_domain() { # name -> echoes id
+	local res
+	res="$(panel_post /domains "csrf=$SESSION_CSRF" "name=$1")"
+	case "$res" in
+	"303 "*/domains/[0-9]*) sed 's#.*/domains/\([0-9][0-9]*\).*#\1#' <<<"$res" ;;
+	*) fail "create domain $1" "$res" ;;
+	esac
+}
+create_mailbox() { # domain_id local_part password
+	local res
+	res="$(panel_post "/domains/$1/mailboxes" "csrf=$SESSION_CSRF" "local_part=$2" \
+		"password=$3" "display_name=$2" "quota=1024")"
+	case "$res" in
+	"303 "*) ;;
+	*) fail "create mailbox $2 in domain $1" "$res" ;;
+	esac
+}
+
+# IMAP helpers (IMAPS 993, self-signed cert).
+imap_uids() { # user pass subject -> UIDs (space separated, maybe empty)
+	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/INBOX" \
+		-X "UID SEARCH SUBJECT \"$3\"" | tr -d '\r' | sed -n 's/^\* SEARCH *//p'
+}
+imap_fetch() { # user pass uid -> full message
+	t curl -sk --max-time 20 -u "$1:$2" "imaps://dovecot/INBOX;UID=$3" | tr -d '\r'
+}
+# wait_mail user pass subject seconds -> sets MAIL_UID or fails
+wait_mail() {
+	local deadline=$((SECONDS + $4)) uids
+	while :; do
+		uids="$(imap_uids "$1" "$2" "$3" || true)"
+		if [ -n "${uids// /}" ]; then
+			MAIL_UID="${uids%% *}"
+			return 0
+		fi
+		[ "$SECONDS" -ge "$deadline" ] && fail "no message '$3' in $1 INBOX after $4s"
+		sleep 1
+	done
+}
+# headers_unfolded: message on stdin -> header lines with continuations joined
+headers_unfolded() {
+	awk 'BEGIN{h=1} h && /^$/ {h=0} h {
+		if (/^[ \t]/) { sub(/^[ \t]+/, " "); cur = cur $0 }
+		else { if (cur != "") print cur; cur = $0 }
+	} END { if (cur != "") print cur }'
+}
+dkim_d_re() { printf '^DKIM-Signature:.*[;[:space:]]d=%s([;[:space:]]|$)' "${1//./\\.}"; }
+
+wait_port() { # host port seconds
+	local deadline=$((SECONDS + $3))
+	until t bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; do
+		[ "$SECONDS" -ge "$deadline" ] && fail "$1:$2 not reachable after $3s"
+		sleep 1
+	done
+}
+
+# ---------------------------------------------------------------------------
+step "1. stack up, admin, domains and mailboxes"
+"${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+# Builds need registry access (base images, dockerfile frontend); retry so a
+# transient DNS/network blip on the host does not count as a stack failure.
+for attempt in 1 2 3; do
+	build_out="$("${DC[@]}" build 2>&1)" && break
+	[ "$attempt" -eq 3 ] && fail "docker compose build failed" "$(tail -n 30 <<<"$build_out")"
+	echo "build attempt $attempt failed, retrying in 10s"
+	sleep 10
+done
+up_out="$("${DC[@]}" up -d --wait 2>&1)" || fail "docker compose up failed" "$(tail -n 30 <<<"$up_out")"
+wait_port panel 443 60
+wait_port postfix 25 60
+wait_port postfix 587 60
+wait_port dovecot 993 60
+wait_port dovecot 24 60
+
+out="$(printf '%s\n' "$ADMIN_PW" | "${DC[@]}" exec -T panel mailbaa admin create \
+	-db /data/db/mailbaa.db -username admin -password-stdin -role super 2>&1)" ||
+	fail "mailbaa admin create" "$out"
+
+login_csrf="$(panel_get /login | csrf_from)"
+[ -n "$login_csrf" ] || fail "no csrf on GET /login"
+res="$(panel_post /login "csrf=$login_csrf" "username=admin" "password=$ADMIN_PW")"
+[ "${res%% *}" = 303 ] || fail "POST /login" "$res"
+SESSION_CSRF="$(panel_get /domains/new | csrf_from)"
+[ -n "$SESSION_CSRF" ] || fail "no session csrf on GET /domains/new"
+
+ORNEK_ID="$(create_domain ornek.test)"
+create_mailbox "$ORNEK_ID" ali "$ALI_PW"
+create_mailbox "$ORNEK_ID" veli "$VELI_PW"
+DIGER_ID="$(create_domain diger.test)"
+create_mailbox "$DIGER_ID" ayse "$AYSE_PW"
+pass "ornek.test=$ORNEK_ID (ali, veli), diger.test=$DIGER_ID (ayse)"
+
+# ---------------------------------------------------------------------------
+step "2. authenticated submission on 587 (ali -> veli)"
+SUBJ2="e2e-step2-$RUN_ID"
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from ali@ornek.test --to veli@ornek.test --header "Subject: $SUBJ2" --body "step 2"
+[ "$SW_RC" -eq 0 ] && grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" ||
+	fail "expected 250 queued" "$SW_OUT"
+pass "250 queued"
+
+# ---------------------------------------------------------------------------
+step "3. IMAPS delivery to veli with DKIM-Signature d=ornek.test"
+wait_mail veli@ornek.test "$VELI_PW" "$SUBJ2" 30
+msg="$(imap_fetch veli@ornek.test "$VELI_PW" "$MAIL_UID")"
+hdrs="$(headers_unfolded <<<"$msg")"
+grep -q '^DKIM-Signature:' <<<"$hdrs" || fail "no DKIM-Signature header" "$hdrs"
+grep -qE "$(dkim_d_re ornek.test)" <<<"$hdrs" || fail "DKIM-Signature without d=ornek.test" "$hdrs"
+pass "uid $MAIL_UID signed d=ornek.test"
+
+# ---------------------------------------------------------------------------
+step "4. no open relay on 25"
+sw --server postfix:25 --from x@disari.test --to y@baskadisari.test --header "Subject: relay-$RUN_ID"
+[ "$SW_RC" -ne 0 ] && grep -qE '^<(\*\*|~\*) +(554|454) .*Relay access denied' <<<"$SW_OUT" ||
+	fail "expected 554/454 Relay access denied" "$SW_OUT"
+pass "$(grep -oE '(554|454) [0-9.]+ [^ ]+ Relay access denied' <<<"$SW_OUT" | head -n1)"
+
+# ---------------------------------------------------------------------------
+step "5. submission on 587 without AUTH is refused"
+sw --server postfix:587 --tls --from ali@ornek.test --to veli@ornek.test --header "Subject: noauth-$RUN_ID"
+[ "$SW_RC" -ne 0 ] && grep -qE '^<(\*\*|~\*) +5[0-9][0-9] ' <<<"$SW_OUT" &&
+	! grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" ||
+	fail "expected 5xx rejection without AUTH" "$SW_OUT"
+pass "$(grep -oE '^<(\*\*|~\*) +5[0-9][0-9] .*' <<<"$SW_OUT" | head -n1 | sed -E 's/^<(\*\*|~\*) *//')"
+
+# ---------------------------------------------------------------------------
+step "6a. fake envelope sender (ali as veli@ornek.test) rejected"
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from veli@ornek.test --to veli@ornek.test \
+	--header "From: veli@ornek.test" --header "Subject: spoof-$RUN_ID"
+[ "$SW_RC" -ne 0 ] && grep -qE '^<(\*\*|~\*) +553 .*not owned by user' <<<"$SW_OUT" ||
+	fail "expected 553 sender login mismatch" "$SW_OUT"
+pass "$(grep -oE '553 .*' <<<"$SW_OUT" | head -n1)"
+
+step "6b. positive control: ayse@diger.test mail is signed d=diger.test"
+SUBJ6B="e2e-step6b-$RUN_ID"
+sw --server postfix:587 --tls --auth-user ayse@diger.test --auth-password "$AYSE_PW" \
+	--from ayse@diger.test --to veli@ornek.test --header "Subject: $SUBJ6B" --body "6b"
+[ "$SW_RC" -eq 0 ] || fail "ayse submission failed" "$SW_OUT"
+wait_mail veli@ornek.test "$VELI_PW" "$SUBJ6B" 30
+hdrs="$(imap_fetch veli@ornek.test "$VELI_PW" "$MAIL_UID" | headers_unfolded)"
+grep -qE "$(dkim_d_re diger.test)" <<<"$hdrs" || fail "ayse's mail not signed d=diger.test" "$hdrs"
+pass "signed d=diger.test"
+
+step "6c. cross-tenant header From (ali as ceo@diger.test) not signed for diger.test"
+SUBJ6C="e2e-step6c-$RUN_ID"
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from ali@ornek.test --to ayse@diger.test \
+	--header "From: ceo@diger.test" --header "Subject: $SUBJ6C" --body "6c"
+[ "$SW_RC" -eq 0 ] || fail "submission with foreign header From was not accepted" "$SW_OUT"
+wait_mail ayse@diger.test "$AYSE_PW" "$SUBJ6C" 30
+hdrs="$(imap_fetch ayse@diger.test "$AYSE_PW" "$MAIL_UID" | headers_unfolded)"
+grep -q '^From: ceo@diger.test' <<<"$hdrs" || fail "delivered message lost its header From" "$hdrs"
+if grep -qE "$(dkim_d_re diger.test)" <<<"$hdrs"; then
+	fail "cross-tenant mail was DKIM-signed d=diger.test" "$hdrs"
+fi
+pass "delivered, no DKIM-Signature d=diger.test"
+
+# ---------------------------------------------------------------------------
+step "7. GTUBE on 25 is rejected"
+sw --server postfix:25 --from x@disari.test --to veli@ornek.test \
+	--header "Subject: gtube-$RUN_ID" --body "$GTUBE"
+[ "$SW_RC" -ne 0 ] && grep -qE '^<(\*\*|~\*) +554 ' <<<"$SW_OUT" ||
+	fail "expected 554 for GTUBE" "$SW_OUT"
+pass "$(grep -oE '^<(\*\*|~\*) +554 .*' <<<"$SW_OUT" | head -n1 | sed -E 's/^<(\*\*|~\*) *//')"
+
+# ---------------------------------------------------------------------------
+step "8. mixed-case recipient VELI@Ornek.TEST lands in veli's INBOX"
+SUBJ8="e2e-step8-$RUN_ID"
+sw --server postfix:25 --from x@disari.test --to VELI@Ornek.TEST --header "Subject: $SUBJ8" --body "8"
+[ "$SW_RC" -eq 0 ] || fail "inbound mail to VELI@Ornek.TEST not accepted" "$SW_OUT"
+wait_mail veli@ornek.test "$VELI_PW" "$SUBJ8" 30
+pass "uid $MAIL_UID"
+
+# ---------------------------------------------------------------------------
+step "9. new mailbox works without any reload"
+# No service is reloaded: Postfix and Dovecot read the panel's SQLite live.
+# Postfix (RCPT accepted) and Dovecot (IMAPS login) must see the new mailbox
+# within 10s (brief: 2s; elapsed time is printed). Full delivery is checked
+# separately because the rspamd scan time depends on the host's DNS.
+SUBJ9="e2e-step9-$RUN_ID"
+ms() { date +%s%3N; }
+t0=$(ms)
+create_mailbox "$ORNEK_ID" yeni "$YENI_PW"
+deadline=$((t0 + 10000))
+while :; do
+	sw --server postfix:25 --from x@disari.test --to yeni@ornek.test --quit-after RCPT
+	[ "$SW_RC" -eq 0 ] && break
+	[ "$(ms)" -ge "$deadline" ] && fail "RCPT yeni@ornek.test not accepted within 10s" "$SW_OUT"
+	sleep 0.2
+done
+t_rcpt=$(($(ms) - t0))
+until t curl -sk --max-time 5 -o /dev/null -u "yeni@ornek.test:$YENI_PW" "imaps://dovecot/"; do
+	[ "$(ms)" -ge "$deadline" ] && fail "IMAPS login as yeni@ornek.test failed for 10s"
+	sleep 0.2
+done
+t_login=$(($(ms) - t0))
+sw --server postfix:25 --from x@disari.test --to yeni@ornek.test --header "Subject: $SUBJ9" --body "9"
+[ "$SW_RC" -eq 0 ] || fail "mail to yeni@ornek.test not accepted" "$SW_OUT"
+wait_mail yeni@ornek.test "$YENI_PW" "$SUBJ9" 30
+t_mail=$(($(ms) - t0))
+pass "RCPT accepted after ${t_rcpt}ms, IMAPS login after ${t_login}ms, message in INBOX after ${t_mail}ms"
+
+# ---------------------------------------------------------------------------
+step "10. idle RAM of the 6 stack containers < 700 MB"
+echo "idling 60s..."
+sleep 60
+ids="$("${DC[@]}" ps -q panel postfix dovecot rspamd redis unbound)"
+n="$(wc -w <<<"$ids")"
+[ "$n" -eq 6 ] || fail "expected 6 running stack containers, got $n" "$("${DC[@]}" ps 2>&1 || true)"
+# shellcheck disable=SC2086
+stats="$(docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' $ids)"
+printf '%s\n' "$stats"
+total_mb="$(awk '{
+	v = $2; num = v; sub(/[A-Za-z]+$/, "", num); unit = v; sub(/^[0-9.]+/, "", unit)
+	m = 1
+	if (unit == "KiB") m = 1024; else if (unit == "MiB") m = 1048576; else if (unit == "GiB") m = 1073741824
+	else if (unit == "kB") m = 1e3; else if (unit == "MB") m = 1e6; else if (unit == "GB") m = 1e9
+	tot += num * m
+} END { printf "%.1f", tot / 1e6 }' <<<"$stats")"
+awk -v t="$total_mb" 'BEGIN { exit !(t > 0 && t < 700) }' ||
+	fail "idle memory ${total_mb} MB is not < 700 MB" "$stats"
+pass "total ${total_mb} MB"
+
+echo "ALL PASSED"

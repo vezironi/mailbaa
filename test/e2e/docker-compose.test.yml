@@ -1,0 +1,26 @@
+# e2e overlay: docker compose -p mailbaa-e2e -f docker-compose.yml \
+#   -f test/e2e/docker-compose.test.yml ...
+# No host ports are published, so it runs next to anything bound to 25/80/443.
+# All traffic comes from the tester container on the compose network.
+services:
+  panel:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+      MAILBAA_ACME: "false"
+  postfix:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+  dovecot:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+  rspamd:
+    volumes:
+      - ./test/e2e/rspamd-greylist.conf:/etc/rspamd/local.d/greylist.conf:ro
+  tester:
+    build: ./test/e2e
+    image: mailbaa/e2e-tester:dev
+    init: true
+    depends_on: [panel, postfix, dovecot]
