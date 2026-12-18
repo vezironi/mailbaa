@@ -290,5 +290,12 @@
   "check.not_proxied.unknown": "Sunucu adı çözülemediği için kontrol edilemedi. Önce A/AAAA kaydını düzeltin.",
   "check.port25_out": "Dışarıya posta gönderme (port 25)",
   "check.port25_out.ok": "Sunucu başka posta sunucularına bağlanabiliyor.",
-  "check.port25_out.blocked": "Sunucu dışarıya 25 numaralı portla bağlanamadı; giden 25 kapalı olabilir. Birçok VPS sağlayıcısı bunu engeller: sağlayıcınızdan açmasını isteyin. Açılmazsa bir aktarıcı (relay) gerekebilir; bu özellik bir sonraki sürümde gelecek."
+  "check.port25_out.blocked": "Sunucu dışarıya 25 numaralı portla bağlanamadı; giden 25 kapalı olabilir. Birçok VPS sağlayıcısı bunu engeller: sağlayıcınızdan açmasını isteyin. Açılmazsa bir aktarıcı (relay) gerekebilir; bu özellik bir sonraki sürümde gelecek.",
+  "check.spf.unverified": "SPF kaydı bu sunucuya başka bir kayıt üzerinden (include, redirect, exists ya da ptr) izin veriyor olabilir; bunu buradan doğrulayamadık. Bu sunucuyu kapsadığından emin olun; en kolayı kayda \"mx\" eklemektir.",
+  "check.spf.plus_all": "SPF kaydı \"+all\" ile herkese izin veriyor; sahte postaların önü açık ve postalarınız istenmeyen sayılabilir. Kaydı \"v=spf1 mx -all\" gibi yalnızca kendi sunucularınızı içerecek şekilde düzeltin.",
+  "check.spf.mx_not_ours": "SPF kaydı \"mx\" ile izin veriyor, ama MX kaydı bu sunucuyu göstermiyor. Önce yukarıdaki MX satırındaki sorunu düzeltin; SPF o zaman kendiliğinden doğru olur.",
+  "check.host_a.missing_ip": "Sunucu adında şu adres eksik: %s. Bu adresle bir A/AAAA kaydı ekleyin; Ayarlar sayfasındaki DNS bölümü bunu yapabilir.",
+  "check.host_a.extra": "Sunucu adı Ayarlar'da kayıtlı olmayan şu adresi de gösteriyor: %s. Bu adres bu sunucuya aitse Ayarlar'daki IP adreslerine ekleyin; ait değilse DNS'ten kaldırın.",
+  "check.running": "Bu kontrol şu anda zaten çalışıyor; birkaç saniye sonra sayfayı yenileyin.",
+  "check.skipped": "Kayıtlar işlendi, ama DNS kontrolü için süre kalmadı. Kontrolü domain sayfasından elle çalıştırın."
 }

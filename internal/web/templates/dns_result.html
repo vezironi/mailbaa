@@ -30,6 +30,7 @@
 </section>
 {{else}}
 <p class="muted">{{t .Lang "dns.result_note"}}</p>
+{{if $p.CheckSkipped}}<p class="warn" role="status">{{t .Lang "check.skipped"}} <a href="/domains/{{$p.Target.DomainID}}#dns-check">{{t .Lang "dns.check_link"}}</a></p>{{end}}
 {{end}}
 <p><a href="{{$p.Target.BackURL}}">{{t .Lang "dns.again"}}</a></p>
 {{end}}

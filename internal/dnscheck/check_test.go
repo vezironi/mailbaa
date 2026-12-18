@@ -152,26 +152,43 @@ func TestCheckSPFRules(t *testing.T) {
 	cases := []struct {
 		spf    string
 		domain string
+		mod    func(f *fakeResolver, p *Params)
 		want   Status
 		detail string
 	}{
-		{"v=spf1 +mx ~all", "own.com", StatusOK, ""},
-		{"v=spf1 ip4:203.0.113.0/24 -all", "own.com", StatusOK, ""},
-		{"v=spf1 ip4:203.0.113.9 -all", "own.com", StatusOK, ""},
-		{"v=spf1 ip6:2001:db8::/32 -all", "own.com", StatusOK, ""},
-		{"v=spf1 include:_spf.google.com ~all", "own.com", StatusFail, "check.spf.no_server"},
-		{"v=spf1 -all mx", "own.com", StatusFail, "check.spf.no_server"},
-		{"v=spf1 -mx ~all", "own.com", StatusFail, "check.spf.no_server"},
-		{"v=spf1 ip4:198.51.100.0/24 -all", "own.com", StatusFail, "check.spf.no_server"},
-		{"v=spf1 a -all", "own.com", StatusFail, "check.spf.no_server"},
-		{"v=spf1 a -all", host, StatusOK, ""},
+		{"v=spf1 +mx ~all", "own.com", nil, StatusOK, ""},
+		{"v=spf1 ip4:203.0.113.0/24 -all", "own.com", nil, StatusOK, ""},
+		{"v=spf1 ip4:203.0.113.9 -all", "own.com", nil, StatusOK, ""},
+		{"v=spf1 ip6:2001:db8::/32 -all", "own.com", nil, StatusOK, ""},
+		{"v=spf1 a -all", host, nil, StatusOK, ""},
+		// R22: "a" on the domain resolving to us passes.
+		{"v=spf1 a -all", "own.com", func(f *fakeResolver, _ *Params) { f.host["own.com"] = []string{ip4} }, StatusOK, ""},
+		{"v=spf1 a:web.own.com -all", "own.com", func(f *fakeResolver, _ *Params) { f.host["web.own.com"] = []string{ip6} }, StatusOK, ""},
+		{"v=spf1 mx:relay.org -all", "own.com", func(f *fakeResolver, _ *Params) { f.mx["relay.org"] = []*net.MX{{Host: host + "."}} }, StatusOK, ""},
+		{"v=spf1 a -all", "own.com", nil, StatusFail, "check.spf.no_server"},
+		{"v=spf1 -all mx", "own.com", nil, StatusFail, "check.spf.no_server"},
+		{"v=spf1 -mx ~all", "own.com", nil, StatusFail, "check.spf.no_server"},
+		{"v=spf1 ip4:198.51.100.0/24 -all", "own.com", nil, StatusFail, "check.spf.no_server"},
+		// Cannot be verified here: warn, never a false fail.
+		{"v=spf1 include:_spf.google.com ~all", "own.com", nil, StatusWarn, "check.spf.unverified"},
+		{"v=spf1 redirect=_spf.own.com", "own.com", nil, StatusWarn, "check.spf.unverified"},
+		{"v=spf1 exists:%{i}.spf.own.com -all", "own.com", nil, StatusWarn, "check.spf.unverified"},
+		{"v=spf1 ptr -all", "own.com", nil, StatusWarn, "check.spf.unverified"},
+		{"v=spf1 ip4:203.0.113.9 -all", "own.com", func(_ *fakeResolver, p *Params) { p.PublicIPs = nil }, StatusWarn, "check.no_public_ip"},
+		{"v=spf1 +all", "own.com", nil, StatusWarn, "check.spf.plus_all"},
+		{"v=spf1 mx -all", "own.com", func(f *fakeResolver, _ *Params) { f.mx["own.com"] = []*net.MX{{Host: "mx.google.com."}} }, StatusWarn, "check.spf.mx_not_ours"},
 	}
 	for _, c := range cases {
 		f := goodDomain()
 		p := params()
 		p.Domain = c.domain
 		f.txt[c.domain] = []string{c.spf}
-		f.mx[c.domain] = []*net.MX{{Host: host, Pref: 10}}
+		if _, ok := f.mx[c.domain]; !ok {
+			f.mx[c.domain] = []*net.MX{{Host: host, Pref: 10}}
+		}
+		if c.mod != nil {
+			c.mod(f, &p)
+		}
 		r := CheckDomain(context.Background(), f, p)
 		it := item(t, r, "check.spf")
 		if it.Status != c.want || (c.detail != "" && it.Detail != c.detail) {
@@ -218,6 +235,33 @@ func TestCheckAutoconfig(t *testing.T) {
 	// An A record instead of a CNAME is fine as long as the name resolves.
 	f.host["autodiscover.own.com"] = []string{ip4}
 	expect(t, CheckDomain(context.Background(), f, params()), "check.autoconfig", StatusOK, "")
+}
+
+// errOn fails lookups of one name with a resolver error.
+type errOn struct {
+	*fakeResolver
+	name string
+}
+
+func (e errOn) LookupCNAME(ctx context.Context, n string) (string, error) {
+	if n == e.name {
+		return "", &net.DNSError{Err: "server misbehaving", Name: n, IsTemporary: true}
+	}
+	return e.fakeResolver.LookupCNAME(ctx, n)
+}
+
+func (e errOn) LookupHost(ctx context.Context, n string) ([]string, error) {
+	if n == e.name {
+		return nil, &net.DNSError{Err: "server misbehaving", Name: n, IsTemporary: true}
+	}
+	return e.fakeResolver.LookupHost(ctx, n)
+}
+
+func TestCheckAutoconfigLookupError(t *testing.T) {
+	f := goodDomain()
+	delete(f.cname, "autoconfig.own.com")
+	r := CheckDomain(context.Background(), errOn{f, "autoconfig.own.com"}, params())
+	expect(t, r, "check.autoconfig", StatusWarn, "check.lookup_error")
 }
 
 func TestCheckLookupErrorWarns(t *testing.T) {
@@ -285,6 +329,20 @@ func TestCheckHostAMismatch(t *testing.T) {
 	f.host[host] = []string{"192.0.2.50"}
 	r := CheckServer(context.Background(), f, &fakeDialer{}, host, []string{ip4})
 	expect(t, r, "check.host_a", StatusFail, "check.host_a.mismatch")
+	// An AAAA that is not in the settings: a warning, never "delete it".
+	f.host[host] = []string{ip4, ip6}
+	r = CheckServer(context.Background(), f, &fakeDialer{}, host, []string{ip4})
+	expect(t, r, "check.host_a", StatusWarn, "check.host_a.extra")
+	if it := item(t, r, "check.host_a"); it.Arg != ip6 {
+		t.Fatalf("extra arg: %+v", it)
+	}
+	// An expected address absent, nothing foreign.
+	f.host[host] = []string{ip4}
+	r = CheckServer(context.Background(), f, &fakeDialer{}, host, []string{ip4, ip6})
+	expect(t, r, "check.host_a", StatusFail, "check.host_a.missing_ip")
+	if it := item(t, r, "check.host_a"); it.Arg != ip6 {
+		t.Fatalf("missing arg: %+v", it)
+	}
 	delete(f.host, host)
 	r = CheckServer(context.Background(), f, &fakeDialer{}, host, []string{ip4})
 	expect(t, r, "check.host_a", StatusFail, "check.host_a.missing")

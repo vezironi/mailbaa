@@ -119,7 +119,7 @@ func (s *Server) handleDomainDNSCheck(w http.ResponseWriter, r *http.Request) {
 	to := domainURL(d.ID) + "#dns-check"
 	unlock, ok := s.lockApply(fmt.Sprintf("check:%d", d.ID))
 	if !ok { // a check of this domain is already running
-		redirect(w, r, to)
+		redirect(w, r, domainURL(d.ID)+"?warn=check_running#dns-check")
 		return
 	}
 	defer unlock()
@@ -157,7 +157,7 @@ func (s *Server) handleServerDNSCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock, ok := s.lockApply("check:server")
 	if !ok {
-		redirect(w, r, "/settings#dns-check")
+		redirect(w, r, "/settings?warn=check_running#dns-check")
 		return
 	}
 	defer unlock()

@@ -421,6 +421,7 @@ type dnsResultPage struct {
 	Rows                    []resultRow
 	Done, Failed, Untouched int
 	Check                   *checkView // domain wizard: health check run after the writes
+	CheckSkipped            bool       // too little time left to run it
 }
 
 // dnsApply runs the shared apply step for t: re-plan, compare the hash,
@@ -502,7 +503,11 @@ func (s *Server) dnsApply(w http.ResponseWriter, r *http.Request, t dnsTarget) {
 		page.Rows = append(page.Rows, row)
 	}
 	if t.DomainID != 0 {
-		page.Check = s.checkAfterApply(ctx, r, t.DomainID)
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < s.checkMinBudget {
+			page.CheckSkipped = true
+		} else {
+			page.Check = s.checkAfterApply(ctx, r, t.DomainID)
+		}
 	}
 	s.render(w, r, http.StatusOK, "dns_result", page)
 }

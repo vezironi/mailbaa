@@ -231,46 +231,112 @@ func checkSPF(ctx context.Context, r Resolver, p Params) Item {
 		it.Status, it.Detail = StatusFail, "check.spf.missing"
 	case len(spf) > 1:
 		it.Status, it.Detail = StatusFail, "check.spf.multiple"
-	case spfAuthorizes(spf[0], p):
-		it.Status, it.Detail = StatusOK, "check.spf.ok"
 	default:
-		it.Status, it.Detail = StatusFail, "check.spf.no_server"
+		it.Status, it.Detail = spfVerdict(ctx, r, spf[0], p)
 	}
 	return it
 }
 
-// spfAuthorizes reports whether a pass mechanism before any "all" covers
-// this server: mx, a (when the hostname is the domain itself), a:hostname,
-// or ip4:/ip6: containing one of the public IPs.
-func spfAuthorizes(spf string, p Params) bool {
+// spfVerdict evaluates the pass terms of spf before any "all" against this
+// server. Only what can be decided is decided: a record that may cover us
+// through include:, redirect=, exists: or ptr is a warning, not a failure.
+func spfVerdict(ctx context.Context, r Resolver, spf string, p Params) (Status, string) {
+	var mxNotOurs, plusAll, unverified, ipOnly, lookupErr bool
+	// covers reports whether name resolves to one of the public IPs.
+	covers := func(name string) bool {
+		ips, err := lookup(ctx, func(c context.Context) ([]string, error) { return r.LookupHost(c, name) })
+		if err != nil && !isNotFound(err) {
+			lookupErr = true
+		}
+		return len(p.PublicIPs) > 0 && anyIn(ips, p.PublicIPs)
+	}
+	// mxCovers reports whether name's MX hosts include our hostname or
+	// resolve to a public IP.
+	mxCovers := func(name string) bool {
+		mx, err := lookup(ctx, func(c context.Context) ([]*net.MX, error) { return r.LookupMX(c, name) })
+		if err != nil && !isNotFound(err) {
+			lookupErr = true
+		}
+		for _, m := range mx {
+			if norm(m.Host) == p.Hostname || covers(norm(m.Host)) {
+				return true
+			}
+		}
+		return false
+	}
+terms:
 	for _, term := range strings.Fields(spf)[1:] {
 		t := strings.ToLower(term)
+		if strings.HasPrefix(t, "redirect=") {
+			unverified = true
+			continue
+		}
 		if t[0] == '-' || t[0] == '~' || t[0] == '?' {
 			if t[1:] == "all" {
-				return false
+				break
 			}
 			continue // not a pass
 		}
 		t = strings.TrimPrefix(t, "+")
 		mech, arg, _ := strings.Cut(t, ":")
-		if slash := strings.IndexByte(mech, '/'); slash >= 0 {
-			mech = mech[:slash]
+		if i := strings.IndexByte(mech, '/'); i >= 0 {
+			mech = mech[:i]
 		}
+		if i := strings.IndexByte(arg, '/'); i >= 0 && mech != "ip4" && mech != "ip6" {
+			arg = arg[:i]
+		}
+		arg = norm(arg)
 		switch mech {
 		case "all":
-			return false
+			plusAll = true
+			break terms
 		case "mx":
-			if arg == "" || norm(arg) == p.Domain {
-				return true
+			if arg == "" || arg == p.Domain {
+				// Our MX authorizes us only if the MX is ours.
+				if mxCovers(p.Domain) {
+					return StatusOK, "check.spf.ok"
+				}
+				mxNotOurs = true
+			} else if mxCovers(arg) {
+				return StatusOK, "check.spf.ok"
 			}
 		case "a":
-			if (arg == "" && p.Domain == p.Hostname) || norm(arg) == p.Hostname {
-				return true
+			name := arg
+			if name == "" {
+				name = p.Domain
+			}
+			if name == p.Hostname || covers(name) {
+				return StatusOK, "check.spf.ok"
 			}
 		case "ip4", "ip6":
 			if ipCovered(arg, p.PublicIPs) {
-				return true
+				return StatusOK, "check.spf.ok"
 			}
+			ipOnly = true
+		case "include", "exists", "ptr":
+			unverified = true
+		}
+	}
+	switch {
+	case plusAll:
+		return StatusWarn, "check.spf.plus_all"
+	case mxNotOurs:
+		return StatusWarn, "check.spf.mx_not_ours"
+	case unverified:
+		return StatusWarn, "check.spf.unverified"
+	case lookupErr:
+		return StatusWarn, lookupError
+	case ipOnly && len(p.PublicIPs) == 0:
+		return StatusWarn, "check.no_public_ip"
+	}
+	return StatusFail, "check.spf.no_server"
+}
+
+// anyIn reports whether one of ips equals one of want (as addresses).
+func anyIn(ips, want []string) bool {
+	for _, a := range ips {
+		if ipCovered(a, want) {
+			return true
 		}
 	}
 	return false
@@ -382,7 +448,12 @@ func checkDMARC(ctx context.Context, r Resolver, p Params) Item {
 func checkAutoconfig(ctx context.Context, r Resolver, p Params) Item {
 	it := Item{Key: "check.autoconfig"}
 	names := []string{"autoconfig." + p.Domain, "autodiscover." + p.Domain}
-	res := make([]bool, len(names))
+	const (
+		nameMissing = iota
+		nameOK
+		nameError
+	)
+	res := make([]int, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)
@@ -390,24 +461,36 @@ func checkAutoconfig(ctx context.Context, r Resolver, p Params) Item {
 			defer wg.Done()
 			c, err := lookup(ctx, func(c context.Context) (string, error) { return r.LookupCNAME(c, name) })
 			if err == nil && norm(c) == p.Hostname {
-				res[i] = true
+				res[i] = nameOK
 				return
 			}
-			hs, err := lookup(ctx, func(c context.Context) ([]string, error) { return r.LookupHost(c, name) })
-			res[i] = err == nil && len(hs) > 0
+			hs, herr := lookup(ctx, func(c context.Context) ([]string, error) { return r.LookupHost(c, name) })
+			switch {
+			case herr == nil && len(hs) > 0:
+				res[i] = nameOK
+			case herr != nil && !isNotFound(herr), err != nil && !isNotFound(err):
+				res[i] = nameError
+			}
 		}()
 	}
 	wg.Wait()
 	var missing []string
-	for i, ok := range res {
-		if !ok {
+	failed := false
+	for i, st := range res {
+		switch st {
+		case nameMissing:
 			missing = append(missing, names[i])
+		case nameError:
+			failed = true
 		}
 	}
-	if len(missing) == 0 {
-		it.Status, it.Detail = StatusOK, "check.autoconfig.ok"
-	} else {
+	switch {
+	case len(missing) > 0:
 		it.Status, it.Detail, it.Arg = StatusWarn, "check.autoconfig.missing", strings.Join(missing, ", ")
+	case failed:
+		it.Status, it.Detail = StatusWarn, lookupError
+	default:
+		it.Status, it.Detail = StatusOK, "check.autoconfig.ok"
 	}
 	return it
 }
@@ -452,11 +535,34 @@ func checkHostA(got []string, err error, pubs []string) Item {
 	case len(got) == 0:
 		it.Status, it.Detail, it.Arg = StatusFail, "check.host_a.missing", strings.Join(pubs, ", ")
 	case strings.Join(got, ",") != strings.Join(pubs, ","):
-		it.Status, it.Detail, it.Arg = StatusFail, "check.host_a.mismatch", strings.Join(pubs, ", ")
+		missing, extra := setDiff(pubs, got), setDiff(got, pubs)
+		switch {
+		case len(extra) == 0: // only expected addresses, some absent
+			it.Status, it.Detail, it.Arg = StatusFail, "check.host_a.missing_ip", strings.Join(missing, ", ")
+		case len(missing) == 0: // all expected present, plus others
+			it.Status, it.Detail, it.Arg = StatusWarn, "check.host_a.extra", strings.Join(extra, ", ")
+		default:
+			it.Status, it.Detail, it.Arg = StatusFail, "check.host_a.mismatch", strings.Join(pubs, ", ")
+		}
 	default:
 		it.Status, it.Detail = StatusOK, "check.host_a.ok"
 	}
 	return it
+}
+
+// setDiff returns the elements of a that are not in b.
+func setDiff(a, b []string) []string {
+	var out []string
+	for _, x := range a {
+		found := false
+		for _, y := range b {
+			found = found || x == y
+		}
+		if !found {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func checkPTR(ctx context.Context, r Resolver, hostname string, pubs []string) Item {

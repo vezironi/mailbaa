@@ -4,6 +4,7 @@
 <p><a href="/">{{t .Lang "common.back_domains"}}</a></p>
 <h1>{{t .Lang "settings.title"}}</h1>
 {{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with $p.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
 {{if $p.Saved}}<p role="status">{{t .Lang "settings.saved"}}</p>{{end}}
 
 <section>

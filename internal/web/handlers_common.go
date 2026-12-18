@@ -163,8 +163,11 @@ func redirect(w http.ResponseWriter, r *http.Request, to string) {
 
 // warnKey maps the whitelisted ?warn= values to i18n keys.
 func warnKey(r *http.Request) string {
-	if r.URL.Query().Get("warn") == "dkim" {
+	switch r.URL.Query().Get("warn") {
+	case "dkim":
 		return "warn.dkim_failed"
+	case "check_running":
+		return "check.running"
 	}
 	return ""
 }

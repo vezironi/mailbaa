@@ -65,7 +65,10 @@ type Server struct {
 
 	applyMu  sync.Mutex
 	applying map[string]bool // DNS apply in progress, by target key
-	logMu    sync.Mutex
+	// checkMinBudget is the time an apply must have left to run the
+	// domain check after it (tests raise it to force the skip).
+	checkMinBudget time.Duration
+	logMu          sync.Mutex
 }
 
 // New builds the panel handler. It panics if the embedded templates are
@@ -94,6 +97,8 @@ func New(cfg Config) http.Handler {
 		app:      http.NewServeMux(),
 		limiter:  newLoginLimiter(10, 15*time.Minute),
 		applying: map[string]bool{},
+
+		checkMinBudget: 15 * time.Second,
 	}
 	s.tmpl = mustParseTemplates()
 	s.routes()

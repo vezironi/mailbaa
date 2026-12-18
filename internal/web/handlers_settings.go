@@ -18,6 +18,7 @@ type settingsPage struct {
 	Tokens     []store.CFToken
 	Manual     []string
 	Saved      bool
+	Warn       string     // i18n key
 	Check      *checkView // last server DNS check, nil when never checked
 	Error      string
 }
@@ -146,7 +147,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSuper(w, r) {
 		return
 	}
-	s.renderSettings(w, r, http.StatusOK, settingsPage{Saved: r.URL.Query().Get("saved") == "1"}, false)
+	s.renderSettings(w, r, http.StatusOK, settingsPage{Saved: r.URL.Query().Get("saved") == "1", Warn: warnKey(r)}, false)
 }
 
 // POST /settings — public IPv4/IPv6 (empty clears).

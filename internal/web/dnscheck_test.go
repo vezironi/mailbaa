@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"mailbaa/internal/cloudflare"
 	"mailbaa/internal/dnscheck"
@@ -256,5 +257,52 @@ func TestCheckKeysTranslated(t *testing.T) {
 		if i18n.T("tr", k[1]) == k[1] {
 			t.Errorf("untranslated: %s", k[1])
 		}
+	}
+}
+
+func TestApplySkipsCheckWithoutTimeBudget(t *testing.T) {
+	e := newCheckEnv(t, goodOwnDNS())
+	e.h.(*Server).checkMinBudget = time.Hour // more than an apply ever has
+	s := e.loginAs("admin")
+	id := e.addToken(s, "t", superToken)
+	hash := planHash(t, e.preview(s, e.ownDNS("/preview"), id))
+	page := expectStatus(t, e.apply(s, e.ownDNS("/apply"), id, hash, nil), 200, "apply")
+	if !strings.Contains(page, tr("check.skipped")) || strings.Contains(page, tr("check.propagation")) {
+		t.Fatalf("skip not shown:\n%s", page)
+	}
+	if _, ok, _ := e.st.LastDNSCheck(e.own.ID); ok {
+		t.Fatal("check ran without budget")
+	}
+}
+
+func TestCheckAlreadyRunningNotice(t *testing.T) {
+	e := newCheckEnv(t, goodOwnDNS())
+	srv := e.h.(*Server)
+	s := e.loginAs("admin")
+
+	unlock, _ := srv.lockApply(fmt.Sprintf("check:%d", e.own.ID))
+	res := e.post(s, fmt.Sprintf("/domains/%d/dns/check", e.own.ID), nil)
+	expectStatus(t, res, http.StatusSeeOther, "busy domain")
+	loc := res.Header.Get("Location")
+	if !strings.Contains(loc, "warn=check_running") {
+		t.Fatalf("redirect %q", loc)
+	}
+	unlock()
+	if _, ok, _ := e.st.LastDNSCheck(e.own.ID); ok {
+		t.Fatal("ran while busy")
+	}
+	// Browsers do not send the fragment.
+	page := expectStatus(t, e.get(strings.Split(loc, "#")[0], s.c), 200, "domain page")
+	if !strings.Contains(page, tr("check.running")) {
+		t.Fatalf("no notice:\n%s", page)
+	}
+
+	unlock, _ = srv.lockApply("check:server")
+	res = e.post(s, "/settings/dns/check", nil)
+	expectStatus(t, res, http.StatusSeeOther, "busy server")
+	unlock()
+	page = expectStatus(t, e.get(strings.Split(res.Header.Get("Location"), "#")[0], s.c), 200, "settings")
+	if !strings.Contains(page, tr("check.running")) {
+		t.Fatalf("no notice on settings:\n%s", page)
 	}
 }
