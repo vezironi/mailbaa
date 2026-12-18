@@ -14,6 +14,7 @@ import (
 
 	"mailbaa/internal/db"
 	"mailbaa/internal/store"
+	"mailbaa/internal/web"
 )
 
 // openTestStore opens both databases (already migrated by the CLI).
@@ -106,7 +107,7 @@ func TestCLICreateDomainAdminWithDomains(t *testing.T) {
 func TestPrepareServe(t *testing.T) {
 	dir := t.TempDir()
 	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
-	h, closeFn, err := prepare(cfg, io.Discard)
+	h, _, closeFn, err := prepare(cfg, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestPrepareServe(t *testing.T) {
 			t.Fatalf("self-signed %s not created: %v", name, err)
 		}
 	}
-	if _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, PanelDBPath: cfg.PanelDBPath, SecretKeyPath: cfg.SecretKeyPath, DKIMDir: cfg.DKIMDir}, io.Discard); err == nil {
+	if _, _, _, err := prepare(serveConfig{DBPath: cfg.DBPath, PanelDBPath: cfg.PanelDBPath, SecretKeyPath: cfg.SecretKeyPath, DKIMDir: cfg.DKIMDir}, io.Discard); err == nil {
 		t.Fatal("empty hostname accepted")
 	}
 }
@@ -135,7 +136,7 @@ func TestPrepareFirstAdminHint(t *testing.T) {
 	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
 	const hint = "printf '%s\\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super"
 	var out bytes.Buffer
-	_, closeFn, err := prepare(cfg, &out)
+	_, _, closeFn, err := prepare(cfg, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestPrepareFirstAdminHint(t *testing.T) {
 		t.Fatalf("admin create: %d %s", code, created.String())
 	}
 	out.Reset()
-	_, closeFn, err = prepare(cfg, &out)
+	_, _, closeFn, err = prepare(cfg, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestHTTPRedirectHandler(t *testing.T) {
 		gotPath = r.URL.Path
 		w.Write([]byte("keyauth"))
 	})
-	h := newHTTPRedirectHandler("mail.example.com", challenge)
+	h := newHTTPRedirectHandler("mail.example.com", challenge, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "http://evil.com/path?x=1", nil)
 	req.Host = "evil.com"
@@ -204,10 +205,56 @@ func TestHTTPRedirectHandler(t *testing.T) {
 	}
 
 	// No challenge handler (ACME disabled): challenge path is redirected too.
-	h = newHTTPRedirectHandler("mail.example.com", nil)
+	h = newHTTPRedirectHandler("mail.example.com", nil, nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/acme-challenge/tok123", nil))
 	if rec.Code != http.StatusPermanentRedirect {
 		t.Fatalf("nil challenge: status = %d, want 308", rec.Code)
+	}
+}
+
+func TestHTTP80ServesAutoconfigOnly(t *testing.T) {
+	dir := t.TempDir()
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com"}
+	_, st, closeFn, err := prepare(cfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFn()
+	if _, err := st.CreateDomain(store.Domain{Name: "ornek.com", Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	h := newHTTPRedirectHandler("mail.example.com", nil, web.AutoconfigHandler(st))
+
+	for _, path := range []string{"/mail/config-v1.1.xml?emailaddress=a@ornek.com", "/.well-known/autoconfig/mail/config-v1.1.xml"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "autoconfig.ornek.com"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<hostname>mail.example.com</hostname>") {
+			t.Fatalf("%s: %d %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	// Unknown domain over HTTP: the same 404, no redirect.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mail/config-v1.1.xml?emailaddress=a@yok.com", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown domain: %d", rec.Code)
+	}
+	// Everything else, including autodiscover and the Apple profile, is
+	// HTTPS only.
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/login"},
+		{"GET", "/mobileconfig?email=a@ornek.com"},
+		{"POST", "/autodiscover/autodiscover.xml"},
+		{"POST", "/mail/config-v1.1.xml"},
+		{"GET", "/mail/config-v1.1.xml/x"},
+		{"GET", "/.well-known/autoconfig/other"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+		if rec.Code != http.StatusPermanentRedirect {
+			t.Errorf("%s %s: %d, want 308", c.method, c.path, rec.Code)
+		}
 	}
 }

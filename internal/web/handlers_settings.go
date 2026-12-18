@@ -48,11 +48,17 @@ func parseIPv6(v string) (string, bool) {
 }
 
 // publicIPs returns the saved addresses, falling back per family to
-// DefaultPublicIP (MAILBAA_PUBLIC_IP, comma or space separated) while the
-// setting was never saved.
+// DefaultPublicIP while the setting was never saved.
 func (s *Server) publicIPs() (v4, v6 string, err error) {
+	return PublicIPs(s.store, s.cfg.DefaultPublicIP)
+}
+
+// PublicIPs returns the public_ipv4/public_ipv6 settings, falling back per
+// family to fallback (MAILBAA_PUBLIC_IP, comma or space separated) while the
+// setting was never saved.
+func PublicIPs(st *store.Store, fallback string) (v4, v6 string, err error) {
 	var def4, def6 string
-	for _, f := range strings.FieldsFunc(s.cfg.DefaultPublicIP, func(r rune) bool { return r == ',' || r == ' ' }) {
+	for _, f := range strings.FieldsFunc(fallback, func(r rune) bool { return r == ',' || r == ' ' }) {
 		if ip, ok := parseIPv4(f); ok && def4 == "" {
 			def4 = ip
 		} else if ip, ok := parseIPv6(f); ok && def6 == "" {
@@ -60,7 +66,7 @@ func (s *Server) publicIPs() (v4, v6 string, err error) {
 		}
 	}
 	get := func(key, def string) (string, error) {
-		v, err := s.store.GetSetting(key)
+		v, err := st.GetSetting(key)
 		if errors.Is(err, store.ErrNotFound) {
 			return def, nil
 		}

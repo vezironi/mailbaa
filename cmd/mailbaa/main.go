@@ -176,33 +176,33 @@ type serveConfig struct {
 // ensures a (self-signed fallback) certificate exists and builds the panel
 // handler. When no admin exists yet it writes the command that creates the
 // first super admin to out. The returned func releases both databases.
-func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
+func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func(), error) {
 	if strings.TrimSpace(cfg.Hostname) == "" {
-		return nil, nil, errors.New("-hostname is required")
+		return nil, nil, nil, errors.New("-hostname is required")
 	}
 	if strings.TrimSpace(cfg.CertsDir) == "" {
-		return nil, nil, errors.New("-certs-dir is required")
+		return nil, nil, nil, errors.New("-certs-dir is required")
 	}
 	if err := os.MkdirAll(cfg.DKIMDir, 0o750); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if _, err := tlscert.EnsureSelfSigned(cfg.CertsDir, strings.TrimSpace(cfg.Hostname), time.Now()); err != nil {
-		return nil, nil, fmt.Errorf("self-signed certificate: %w", err)
+		return nil, nil, nil, fmt.Errorf("self-signed certificate: %w", err)
 	}
 	if strings.TrimSpace(cfg.SecretKeyPath) == "" {
-		return nil, nil, errors.New("-secret-key is required")
+		return nil, nil, nil, errors.New("-secret-key is required")
 	}
 	secretKey, err := secret.LoadOrCreateKey(cfg.SecretKeyPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("secret key: %w", err)
+		return nil, nil, nil, fmt.Errorf("secret key: %w", err)
 	}
 	st, closeDBs, err := openStore(cfg.DBPath, cfg.PanelDBPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	fail := func(err error) (http.Handler, func(), error) {
+	fail := func(err error) (http.Handler, *store.Store, func(), error) {
 		closeDBs()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := st.SetSetting("hostname", strings.TrimSpace(cfg.Hostname)); err != nil {
 		return fail(err)
@@ -221,20 +221,34 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
 		DefaultPublicIP: os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:        dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER"))})
-	return h, closeDBs, nil
+	return h, st, closeDBs, nil
+}
+
+// httpAutoconfigPaths are the only panel paths answered over plain HTTP:
+// Thunderbird falls back to http://autoconfig.<domain>/... when HTTPS fails.
+// Autodiscover and the Apple profile stay HTTPS-only.
+var httpAutoconfigPaths = map[string]bool{
+	"/mail/config-v1.1.xml":                        true,
+	"/.well-known/autoconfig/mail/config-v1.1.xml": true,
 }
 
 // newHTTPRedirectHandler serves the plain-HTTP port: ACME HTTP-01 challenges
-// go to challenge (when non-nil), everything else is redirected with 308 to
-// HTTPS on the configured hostname. Neither the Host header nor the
+// go to challenge (when non-nil), GET/HEAD of the Thunderbird autoconfig
+// paths to autoconfig (when non-nil), everything else is redirected with 308
+// to HTTPS on the configured hostname. Neither the Host header nor the
 // request-target's authority part is reflected into the redirect: only the
 // path (defaulting to "/") and query are kept, so opaque targets such as
 // "http:@evil.com/x" cannot change the destination host.
-func newHTTPRedirectHandler(hostname string, challenge http.Handler) http.Handler {
+func newHTTPRedirectHandler(hostname string, challenge, autoconfig http.Handler) http.Handler {
 	hostname = strings.TrimSpace(hostname)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if challenge != nil && strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 			challenge.ServeHTTP(w, r)
+			return
+		}
+		if autoconfig != nil && r.URL.Opaque == "" && httpAutoconfigPaths[r.URL.Path] &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			autoconfig.ServeHTTP(w, r)
 			return
 		}
 		path := r.URL.EscapedPath()
@@ -247,6 +261,32 @@ func newHTTPRedirectHandler(hostname string, challenge http.Handler) http.Handle
 		}
 		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 	})
+}
+
+// newExtraManager builds the certificate manager for autoconfig.<d> and
+// autodiscover.<d> of every hosted domain, sharing mgr's ACME account and
+// challenge handler.
+func newExtraManager(certsDir string, st *store.Store, mgr *tlscert.Manager, r dnscheck.Resolver, logf func(string, ...any)) *tlscert.ExtraManager {
+	return &tlscert.ExtraManager{
+		Dir:     filepath.Join(certsDir, tlscert.ExtraDirName),
+		Domains: st.HostedDomains,
+		PublicIPs: func() ([]string, error) {
+			v4, v6, err := web.PublicIPs(st, os.Getenv("MAILBAA_PUBLIC_IP"))
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, ip := range []string{v4, v6} {
+				if ip != "" {
+					out = append(out, ip)
+				}
+			}
+			return out, nil
+		},
+		Resolver: r,
+		ACME:     mgr,
+		Logf:     logf,
+	}
 }
 
 func newServer(h http.Handler) *http.Server {
@@ -277,7 +317,7 @@ func runServe(args []string, stdout io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	h, closeDB, err := prepare(cfg, stdout)
+	h, st, closeDB, err := prepare(cfg, stdout)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
 		return 1
@@ -285,17 +325,20 @@ func runServe(args []string, stdout io.Writer) int {
 	defer closeDB()
 	hostname := strings.TrimSpace(cfg.Hostname)
 
+	logf := func(format string, a ...any) { fmt.Fprintf(stdout, format+"\n", a...) }
 	var mgr *tlscert.Manager
+	var extra *tlscert.ExtraManager
 	var challenge http.Handler
 	if cfg.ACME {
 		mgr = &tlscert.Manager{
 			Dir: cfg.CertsDir, Hostname: hostname, Email: cfg.ACMEEmail, Staging: cfg.ACMEStaging,
-			Logf: func(format string, a ...any) { fmt.Fprintf(stdout, format+"\n", a...) },
+			Logf: logf,
 		}
 		challenge = mgr.ChallengeHandler()
+		extra = newExtraManager(cfg.CertsDir, st, mgr, dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")), logf)
 	}
 
-	httpSrv := newServer(newHTTPRedirectHandler(hostname, challenge))
+	httpSrv := newServer(newHTTPRedirectHandler(hostname, challenge, web.AutoconfigHandler(st)))
 	httpsSrv := newServer(h)
 	httpsSrv.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS12,
@@ -324,6 +367,20 @@ func runServe(args []string, stdout io.Writer) int {
 	fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
 	if mgr != nil {
 		go mgr.Run(ctx)
+	}
+	if extra != nil {
+		// Give the main certificate's first order a head start; orders are
+		// serialized by the Manager anyway.
+		go func() {
+			t := time.NewTimer(time.Minute)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			extra.Run(ctx)
+		}()
 	}
 
 	code := 0
