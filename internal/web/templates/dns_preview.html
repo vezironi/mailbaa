@@ -11,7 +11,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="token_id" value="{{$p.TokenID}}">
   <input type="hidden" name="plan_hash" value="{{$p.Hash}}">
-  <table class="dns">
+  <div class="table-wrap"><table class="dns">
     <thead><tr>
       <th scope="col">{{t .Lang "dns.col_purpose"}}</th>
       <th scope="col">{{t .Lang "dns.name"}}</th>
@@ -38,7 +38,7 @@
     </tr>
     {{end}}
     </tbody>
-  </table>
+  </table></div>
   {{if $p.HasChanges}}<p><button type="submit">{{t .Lang "dns.apply_button"}}</button></p>{{else if $p.ManualOnly}}<p class="warn" role="status">{{t .Lang "dns.manual_only"}}</p>{{else}}<p role="status">{{t .Lang "dns.no_changes"}}</p>{{end}}
 </form>
 {{end}}

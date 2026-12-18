@@ -4,7 +4,7 @@
 <p><a href="{{$p.Target.BackURL}}">{{t .Lang "common.back"}}</a></p>
 <h1>{{t .Lang "dns.result_title"}}{{with $p.Target.Title}}: {{.}}{{end}}</h1>
 <p role="status">{{t .Lang "dns.result_summary" $p.Done $p.Failed $p.Untouched}}</p>
-<table class="dns">
+<div class="table-wrap"><table class="dns">
   <thead><tr>
     <th scope="col">{{t .Lang "dns.col_purpose"}}</th>
     <th scope="col">{{t .Lang "dns.name"}}</th>
@@ -21,7 +21,7 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{with $p.Check}}
 <section id="dns-check">
   <h2>{{t $.Lang "check.title"}}</h2>

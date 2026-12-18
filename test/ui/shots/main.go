@@ -11,11 +11,30 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/chromedp/chromedp"
 )
+
+// ownPNG matches the files this program writes; only those are removed
+// before a run, never anything else in the output directory.
+var ownPNG = regexp.MustCompile(`^\d{2}-(login|mailbox-login|overview|overview-menu|domains|domain|domain-long|mailbox|admins|settings|queue|account|domainadmin-overview|domainadmin-menu)-(desktop|tablet|mobile)\.png$`)
+
+func removeOwn(dir string) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, e := range ents {
+		if !e.IsDir() && ownPNG.MatchString(e.Name()) {
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+}
 
 type viewport struct {
 	name          string
@@ -25,6 +44,7 @@ type viewport struct {
 
 var viewports = []viewport{
 	{"desktop", 1440, 900, false},
+	{"tablet", 900, 1000, false},
 	{"mobile", 390, 844, true},
 }
 
@@ -44,6 +64,7 @@ func main() {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		log.Fatal(err)
 	}
+	removeOwn(*out)
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(*chrome),
 		chromedp.NoSandbox,

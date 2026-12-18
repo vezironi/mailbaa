@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Screenshots of the admin panel at 1440x900 and 390x844.
+# Screenshots of the admin panel at 1440x900, 900x1000 and 390x844.
 #
 #   bash test/ui/screenshots.sh [output-dir]
 #
@@ -40,7 +40,6 @@ until wget -q -O /dev/null http://127.0.0.1:8080/login; do
 	if [ $i -gt 50 ]; then cat $D/serve.log; exit 1; fi
 	sleep 0.2
 done
-rm -f /out/*.png
 $B/shots -base http://localhost:8080 -out /out -chrome "$(command -v chromium || command -v chromium-browser)" || { cat $D/serve.log; exit 1; }
 RUN
 chmod +x "$WORK/run.sh" "$WORK/mailbaa" "$WORK/shots"

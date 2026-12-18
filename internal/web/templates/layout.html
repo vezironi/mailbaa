@@ -1,6 +1,6 @@
 {{define "checkreport"}}{{/* . is a *checkView */}}
 <p class="check-summary"><span class="badge badge-{{.Worst}}">{{t .Lang (printf "check.status.%s" .Worst)}}</span> <span class="muted">{{t .Lang "check.checked_at" .CheckedAt}}</span></p>
-<table class="check">
+<div class="table-wrap"><table class="check">
   <thead><tr>
     <th scope="col">{{t .Lang "check.col_item"}}</th>
     <th scope="col">{{t .Lang "check.col_result"}}</th>
@@ -15,7 +15,7 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{end}}
 {{define "icon"}}<svg class="icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#i-{{.}}"/></svg>{{end}}
 {{define "layout"}}<!DOCTYPE html>

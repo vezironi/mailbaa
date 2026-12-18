@@ -83,9 +83,12 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 
 /* ---------- App shell ---------- */
 .nav-toggle { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
-.app { min-height: 100vh; }
+.app { min-height: 100vh; display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+/* Sticky, viewport-tall sidebar: the menu and "Hesabım" stay in view on
+   long pages; it scrolls by itself if the menu is taller than the screen. */
 .sidebar {
-  position: fixed; inset: 0 auto 0 0; z-index: 40;
+  position: sticky; top: 0; z-index: 40;
+  height: 100vh;
   width: var(--sidebar-w);
   display: flex; flex-direction: column;
   background: var(--surface);
@@ -116,7 +119,7 @@ body.shell { background: var(--surface); }
 .nav-list a[aria-current="page"] .icon { color: var(--accent); stroke-width: 2; }
 .nav-foot { flex: none; padding: var(--s3); border-top: 1px solid var(--line); }
 
-.main-col { margin-left: var(--sidebar-w); min-width: 0; display: flex; flex-direction: column; min-height: 100vh; background: var(--bg); border-left: 1px solid var(--line); }
+.main-col { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; background: var(--bg); border-left: 1px solid var(--line); }
 .topbar {
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; gap: var(--s3);
@@ -133,6 +136,9 @@ body.shell { background: var(--surface); }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn .icon { width: 20px; height: 20px; }
 .menu-btn, .nav-close, .scrim { display: none; }
+/* The drawer checkbox is only a control below 1024px; on desktop it must
+   not be an invisible tab stop. */
+@media (min-width: 1024px) { .nav-toggle { display: none; } }
 
 .content { flex: 1; width: 100%; max-width: 76rem; padding: var(--s8) var(--s8) var(--s12); }
 .content:focus { outline: none; }
@@ -142,12 +148,13 @@ body.shell { background: var(--surface); }
 /* Drawer below 1024px: the checkbox opens it, the scrim and the close
    label shut it. */
 @media (max-width: 1023.98px) {
-  .sidebar { width: min(296px, 86vw); transform: translateX(-100%); visibility: hidden; box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18); }
+  .app { display: block; }
+  .sidebar { position: fixed; inset: 0 auto 0 0; height: auto; width: min(296px, 86vw); transform: translateX(-100%); visibility: hidden; box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18); }
   .nav-toggle:checked ~ .app .sidebar { transform: none; visibility: visible; }
   .nav-toggle:checked ~ .app .scrim { display: block; position: fixed; inset: 0; z-index: 35; background: rgba(16, 24, 40, 0.4); }
   .nav-toggle:focus-visible ~ .app .menu-btn { outline: 2px solid var(--accent); outline-offset: 2px; }
   .menu-btn, .nav-close { display: inline-flex; }
-  .main-col { margin-left: 0; border-left: 0; }
+  .main-col { border-left: 0; }
   .topbar { padding: 0 var(--s4) 0 var(--s2); }
   .content { padding: var(--s6) var(--s4) var(--s10); }
 }
@@ -230,27 +237,25 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td .inline + .inline { margin-left: var(--s1); }
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .table-wrap > table { min-width: 100%; }
-.table-wrap td { overflow-wrap: anywhere; }
+.table-wrap td { overflow-wrap: break-word; }
+/* Domain and mailbox names (64+ characters) may break anywhere, but keep
+   a readable column; other cells keep their words whole, and the box
+   scrolls when the table is wider than the screen. */
+.table-wrap td > a[href^="/domains/"]:not(.badge), .table-wrap td > a[href^="/mailboxes/"] { overflow-wrap: anywhere; }
+.table-wrap td:has(> a[href^="/domains/"]:not(.badge), > a[href^="/mailboxes/"]) { min-width: 12rem; }
+/* Break-anywhere values (DKIM keys) would otherwise shrink their column
+   to one character inside the scrolling box. */
+.table-wrap td:has(> code.wrap) { min-width: 18rem; }
+.content > .table-wrap, .content > section > .table-wrap, .content > div > .table-wrap { margin-bottom: var(--s6); }
+.content > section > .table-wrap { margin-bottom: var(--s5); border-radius: var(--radius); }
+.content > section > .table-wrap:last-child { margin-bottom: 0; }
 table.data td { vertical-align: middle; }
-/* Tables placed straight in the page or a section (pages not yet split
-   into cards) get the same frame. */
-.content > table { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; margin-bottom: var(--s6); }
-.content > table th:first-child { border-top-left-radius: var(--radius-lg); }
-.content > table th:last-child { border-top-right-radius: var(--radius-lg); }
-.content > section > table { margin: 0 0 var(--s5); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-.content > section > table:last-child { margin-bottom: 0; }
 td fieldset { border: 0; margin: var(--s2) 0; padding: 0; }
 td fieldset label { display: flex; align-items: center; gap: var(--s2); margin: 2px 0; font-weight: 400; }
 td select, td input:not([type="checkbox"]):not([type="radio"]) { width: auto; max-width: 100%; }
 td form > select, td form > input:not([type="hidden"]) { margin: 0 var(--s1) var(--s2) 0; }
 table.dns fieldset { border: 0; margin: 0; padding: 0; }
 table.dns legend { font-size: var(--fs-sm); color: var(--muted); padding: 0; }
-@media (max-width: 767.98px) {
-  .content > table, .content > section > table { display: block; overflow-x: auto; }
-  /* Break-anywhere values (DKIM keys) would otherwise shrink their
-     column to one character inside the scrolling table. */
-  td:has(> code.wrap) { min-width: 18rem; }
-}
 
 /* ---------- Forms ---------- */
 label { font-weight: 500; color: var(--text); }
@@ -264,7 +269,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select { 
 textarea { padding: var(--s2) var(--s3); line-height: 1.5; resize: vertical; }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 input:hover, select:hover, textarea:hover { border-color: var(--text-2); }
-input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(27, 77, 177, 0.22); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid transparent; outline-offset: 0; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(27, 77, 177, 0.22); }
 input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
 input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; }
 fieldset { margin: 0; padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--radius); }

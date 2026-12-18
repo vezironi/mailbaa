@@ -34,7 +34,7 @@
   </div>
   {{end}}
   {{if $p.Keys}}
-  <table>
+  <div class="table-wrap"><table>
     <thead><tr><th scope="col">{{t .Lang "apikeys.col_label"}}</th><th scope="col">{{t .Lang "apikeys.col_prefix"}}</th><th scope="col">{{t .Lang "apikeys.col_created"}}</th><th scope="col">{{t .Lang "apikeys.col_last_used"}}</th><th scope="col"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
     <tbody>
     {{range $p.Keys}}
@@ -52,7 +52,7 @@
     </tr>
     {{end}}
     </tbody>
-  </table>
+  </table></div>
   {{else}}<p class="muted">{{t .Lang "apikeys.empty"}}</p>{{end}}
   <form method="post" action="/account/apikeys" class="grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

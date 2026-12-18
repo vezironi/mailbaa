@@ -6,7 +6,7 @@
 <p class="muted">{{t .Lang "cftokens.intro"}}</p>
 {{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
 {{if $p.Tokens}}
-<table>
+<div class="table-wrap"><table>
   <thead><tr><th scope="col">{{t .Lang "cftokens.col_label"}}</th><th scope="col">{{t .Lang "cftokens.col_last4"}}</th><th scope="col">{{t .Lang "cftokens.col_created"}}</th><th scope="col"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
   <tbody>
   {{range $p.Tokens}}
@@ -23,7 +23,7 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{else}}<p class="muted">{{t .Lang "cftokens.empty"}}</p>{{end}}
 
 <form method="post" action="/cloudflare/tokens" class="grid">

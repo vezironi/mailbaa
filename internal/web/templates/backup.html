@@ -45,12 +45,12 @@
   <h2>{{t .Lang "backup.archives"}}</h2>
   <p class="muted">{{t .Lang "backup.location" $p.Dir}}</p>
   {{if $p.Archives}}
-  <table>
+  <div class="table-wrap"><table>
     <thead><tr><th>{{t .Lang "backup.file"}}</th><th>{{t .Lang "backup.size"}}</th></tr></thead>
     <tbody>
     {{range $p.Archives}}<tr><td><code>{{.Name}}</code></td><td>{{kib .Size}} KiB</td></tr>{{end}}
     </tbody>
-  </table>
+  </table></div>
   {{else}}<p class="muted">{{t .Lang "backup.none"}}</p>{{end}}
 </section>
 {{end}}

@@ -7,7 +7,7 @@
 <p class="muted">{{if .Data.LastPolicy.IsZero}}{{t .Lang "security.policy_never"}}{{else}}{{t .Lang "security.policy_last" (.Data.LastPolicy.Format "2006-01-02 15:04:05")}}{{end}}</p>
 <h2>{{t .Lang "security.blocked_title"}}</h2>
 {{if .Data.Blocks}}
-<table>
+<div class="table-wrap"><table>
   <thead><tr><th>{{t .Lang "security.col_ip"}}</th><th>{{t .Lang "security.col_bucket"}}</th><th>{{t .Lang "security.col_until"}}</th><th>{{t .Lang "security.col_failures"}}</th><th>{{t .Lang "security.col_level"}}</th><th></th></tr></thead>
   <tbody>
   {{range .Data.Blocks}}
@@ -28,7 +28,7 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{else}}<p class="muted">{{t .Lang "security.none"}}</p>{{end}}
 <h2>{{t .Lang "security.allowlist_title"}}</h2>
 <p class="muted">{{t .Lang "security.allowlist_hint"}}</p>

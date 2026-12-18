@@ -2,14 +2,14 @@
 {{define "content"}}
 <h1>{{t .Lang "resources.title"}}</h1>
 {{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
-<table>
+<div class="table-wrap"><table>
   <thead><tr><th>{{t .Lang "resources.domain"}}</th><th>{{t .Lang "resources.mailboxes"}}</th><th>{{t .Lang "resources.allocated"}}</th><th>{{t .Lang "resources.used"}}</th></tr></thead>
   <tbody>
   {{range .Data.Rows}}
   <tr><td>{{.Domain}}</td><td>{{.Mailboxes}}</td><td>{{mib .Allocated}} MiB</td><td>{{mib .Used}} MiB</td></tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 <h2>{{t .Lang "resources.panel"}}</h2>
 <dl class="limits">
   <dt>{{t .Lang "resources.panel_mem"}}</dt><dd>{{mib .Data.PanelMem}} MiB</dd>

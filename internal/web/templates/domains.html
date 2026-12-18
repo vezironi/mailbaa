@@ -6,7 +6,7 @@
 </div>
 {{with .Data.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
 {{if .Data.Domains}}
-<table>
+<div class="table-wrap"><table>
   <thead><tr>
     <th>{{t .Lang "domains.col_name"}}</th>
     <th>{{t .Lang "domains.col_mailboxes"}}</th>
@@ -25,7 +25,7 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{else}}
 <p class="muted">{{t .Lang "domains.empty"}}</p>
 {{end}}

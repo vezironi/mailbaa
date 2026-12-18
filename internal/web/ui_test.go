@@ -51,6 +51,24 @@ func TestLayoutNavActive(t *testing.T) {
 			t.Errorf("%s: aria-current on %v, want [%s]", c.path, got, c.want)
 		}
 	}
+	// A domain admin's menu marks the same items.
+	if _, err := e.st.CreateAdmin("dadmin", "password123", "domain", []int64{d.ID}); err != nil {
+		t.Fatal(err)
+	}
+	ds := e.loginAs("dadmin")
+	for _, c := range []struct{ path, want string }{
+		{"/", "/"},
+		{"/domains", "/domains"},
+		{fmt.Sprintf("/domains/%d", d.ID), "/domains"},
+		{fmt.Sprintf("/mailboxes/%d", mb.ID), "/domains"},
+		{"/cloudflare/tokens", "/cloudflare/tokens"},
+		{"/account", "/account"},
+	} {
+		page := expectStatus(t, e.get(c.path, ds.c), 200, "domain admin "+c.path)
+		if got := currentNav(page); len(got) != 1 || got[0] != c.want {
+			t.Errorf("domain admin %s: aria-current on %v, want [%s]", c.path, got, c.want)
+		}
+	}
 	// The domain page marks "Domainler" by its label as well.
 	page := expectStatus(t, e.get(fmt.Sprintf("/domains/%d", d.ID), s.c), 200, "domain")
 	if !strings.Contains(page, `<a href="/domains" aria-current="page"><svg class="icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#i-domains"/></svg><span>Domainler</span></a>`) {

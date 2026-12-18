@@ -9,7 +9,7 @@
   <button type="submit">{{t .Lang "queue.flush"}}</button>
 </form>
 {{if .Data.Rows}}
-<table>
+<div class="table-wrap"><table>
   <thead><tr><th>{{t .Lang "queue.id"}}</th><th>{{t .Lang "queue.sender"}}</th><th>{{t .Lang "queue.recipients"}}</th><th>{{t .Lang "queue.size"}}</th><th>{{t .Lang "queue.arrival"}}</th><th>{{t .Lang "queue.reason"}}</th><th></th></tr></thead>
   <tbody>
   {{range .Data.Rows}}
@@ -33,6 +33,6 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{else if not .Data.Error}}<p class="muted">{{t .Lang "queue.empty"}}</p>{{end}}
 {{end}}

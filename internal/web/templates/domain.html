@@ -10,7 +10,7 @@
   <h2>{{t .Lang "domain.mailboxes"}}</h2>
   {{with .Data.UsageErr}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
   {{if .Data.Mailboxes}}
-  <table>
+  <div class="table-wrap"><table>
     <thead><tr><th>{{t .Lang "mailbox.address"}}</th><th>{{t .Lang "mailbox.display_name"}}</th><th>{{t .Lang "mailbox.quota"}}</th><th>{{t .Lang "mailbox.usage"}}</th><th>{{t .Lang "common.status"}}</th><th></th></tr></thead>
     <tbody>
     {{range .Data.Mailboxes}}
@@ -24,7 +24,7 @@
     </tr>
     {{end}}
     </tbody>
-  </table>
+  </table></div>
   {{else}}<p class="muted">{{t .Lang "domain.no_mailboxes"}}</p>{{end}}
   {{$m := .Data.MailboxForm}}
   <form method="post" action="/domains/{{$d.ID}}/mailboxes" class="grid">
@@ -45,7 +45,7 @@
 <section>
   <h2>{{t .Lang "domain.aliases"}}</h2>
   {{if .Data.Aliases}}
-  <table>
+  <div class="table-wrap"><table>
     <thead><tr><th>{{t .Lang "alias.source"}}</th><th>{{t .Lang "alias.targets"}}</th><th></th></tr></thead>
     <tbody>
     {{range .Data.Aliases}}
@@ -61,7 +61,7 @@
     </tr>
     {{end}}
     </tbody>
-  </table>
+  </table></div>
   {{else}}<p class="muted">{{t .Lang "domain.no_aliases"}}</p>{{end}}
   {{$a := .Data.AliasForm}}
   <form method="post" action="/domains/{{$d.ID}}/aliases" class="grid">
@@ -106,28 +106,28 @@
   <p><a class="button" href="/domains/{{$d.ID}}/dns">{{t .Lang "dns.wizard_link"}}</a></p>
   {{if .Data.HostnameMissing}}<p class="warn">{{t .Lang "dns.hostname_missing"}}</p>{{end}}
   {{if .Data.DKIMMissing}}<p class="warn">{{t .Lang "dns.dkim_missing"}}</p>{{end}}
-  <table class="dns">
+  <div class="table-wrap"><table class="dns">
     <thead><tr><th>{{t .Lang "dns.name"}}</th><th>{{t .Lang "dns.type"}}</th><th>{{t .Lang "dns.value"}}</th></tr></thead>
     <tbody>
     {{range .Data.DNS}}
     <tr><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td><code class="wrap">{{.Value}}</code></td></tr>
     {{end}}
     </tbody>
-  </table>
+  </table></div>
 </section>
 
 <section id="dkim">
   <h2>{{t .Lang "dkim.title"}}</h2>
   {{with .Data.DKIMPending}}
   <p>{{t $.Lang "dkim.pending_intro"}}</p>
-  <table class="dns">
+  <div class="table-wrap"><table class="dns">
     <thead><tr><th>{{t $.Lang "dns.name"}}</th><th>{{t $.Lang "dns.type"}}</th><th>{{t $.Lang "dns.value"}}</th></tr></thead>
     <tbody>
     {{range .Records}}
     <tr><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td><code class="wrap">{{.Value}}</code></td></tr>
     {{end}}
     </tbody>
-  </table>
+  </table></div>
   <p class="muted">{{t $.Lang "dkim.pending_wizard"}} <a href="/domains/{{$d.ID}}/dns">{{t $.Lang "dns.wizard_link"}}</a></p>
   <form method="post" action="/domains/{{$d.ID}}/dkim/activate">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">

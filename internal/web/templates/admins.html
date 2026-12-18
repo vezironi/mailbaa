@@ -4,7 +4,7 @@
 <h1>{{t .Lang "admins.title"}}</h1>
 {{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
 {{$domains := .Data.Domains}}
-<table>
+<div class="table-wrap"><table>
   <thead><tr>
     <th>{{t .Lang "admins.col_username"}}</th>
     <th>{{t .Lang "admins.col_settings"}}</th>
@@ -60,7 +60,7 @@
   </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 <h2>{{t .Lang "admins.new"}}</h2>
 <form method="post" action="/admins" class="grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
