@@ -162,6 +162,23 @@ func (s *Server) dkimDomain(w http.ResponseWriter, r *http.Request) (store.Domai
 	return d, unlock, true
 }
 
+// POST /domains/{id}/dkim/create — give a domain without an active key one
+// (its creation failed when the domain was created). An existing active key
+// is kept.
+func (s *Server) handleDKIMCreate(w http.ResponseWriter, r *http.Request) {
+	d, unlock, ok := s.dkimDomain(w, r)
+	if !ok {
+		return
+	}
+	defer unlock()
+	to := domainURL(d.ID)
+	if err := dkim.EnsureForDomain(s.store, s.cfg.DKIMDir, d.ID); err != nil {
+		log.Printf("web: dkim for %s: %v", d.Name, err)
+		to += "?warn=dkim"
+	}
+	redirect(w, r, to+"#dkim")
+}
+
 // POST /domains/{id}/dkim/rotate — create the pending key (or keep the
 // existing one). Nothing is written for signing.
 func (s *Server) handleDKIMRotate(w http.ResponseWriter, r *http.Request) {

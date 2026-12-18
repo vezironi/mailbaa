@@ -133,7 +133,12 @@
   </form>
   {{else}}
   <p class="muted">{{t .Lang "dkim.rotate_intro"}}</p>
-  {{if not .Data.DKIMMissing}}
+  {{if .Data.DKIMMissing}}
+  <form method="post" action="/domains/{{$d.ID}}/dkim/create">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">{{t .Lang "dkim.create"}}</button>
+  </form>
+  {{else}}
   <form method="post" action="/domains/{{$d.ID}}/dkim/rotate">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <button type="submit">{{t .Lang "dkim.rotate"}}</button>

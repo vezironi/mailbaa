@@ -183,6 +183,7 @@
   "dns.purpose.dkim_pending": "Yeni imza anahtarı (DKIM, aktifleştirilmeyi bekliyor)",
   "dkim.title": "DKIM anahtarı",
   "dkim.rotate_intro": "DKIM anahtarını yenilemek güvenlidir: yeni anahtar önce yalnızca DNS'e eklenmek üzere hazırlanır; giden posta, siz aktifleştirene kadar mevcut anahtarla imzalanmaya devam eder.",
+  "dkim.create": "DKIM anahtarı oluştur",
   "dkim.rotate": "DKIM anahtarını yenile",
   "dkim.pending_intro": "Yeni DKIM anahtarı hazır, ama henüz imzalamada kullanılmıyor. Önce aşağıdaki TXT kaydını DNS'e ekleyin (mevcut DKIM kaydını silmeyin), sonra \"Aktifleştir\" düğmesine basın.",
   "dkim.pending_wizard": "Cloudflare kullanıyorsanız sihirbaz bu kaydı ekleyebilir:",
