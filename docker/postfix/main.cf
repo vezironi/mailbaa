@@ -1,0 +1,66 @@
+# mailbaa Postfix main.cf. myhostname is set from MAILBAA_HOSTNAME by
+# entrypoint.sh at container start.
+compatibility_level = 3.6
+myhostname = localhost
+mydomain = $myhostname
+myorigin = $myhostname
+mydestination = localhost
+mynetworks = 127.0.0.0/8
+inet_interfaces = all
+inet_protocols = ipv4
+biff = no
+append_dot_mydomain = no
+smtputf8_enable = yes
+message_size_limit = 52428800
+mailbox_size_limit = 0
+recipient_delimiter = +
+maillog_file = /dev/stdout
+alias_maps =
+alias_database =
+local_recipient_maps =
+
+# Virtual domains, mailboxes and aliases come from the panel's SQLite views.
+virtual_mailbox_domains = sqlite:/etc/postfix/sql/virtual_domains.cf
+virtual_mailbox_maps = sqlite:/etc/postfix/sql/virtual_mailboxes.cf
+virtual_alias_maps = sqlite:/etc/postfix/sql/virtual_aliases.cf
+virtual_transport = lmtp:inet:dovecot:24
+smtpd_sender_login_maps = sqlite:/etc/postfix/sql/sender_login.cf
+
+# Rspamd (spam filtering, DKIM/ARC signing).
+smtpd_milters = inet:rspamd:11332
+non_smtpd_milters = $smtpd_milters
+milter_default_action = accept
+milter_protocol = 6
+
+# SASL via Dovecot; enabled per service in master.cf (submission/smtps only).
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = inet:dovecot:12345
+smtpd_sasl_auth_enable = no
+smtpd_sasl_security_options = noanonymous, noplaintext
+smtpd_sasl_tls_security_options = noanonymous
+broken_sasl_auth_clients = no
+
+# Inbound (port 25): no relay; mail is accepted only for local domains.
+smtpd_helo_required = yes
+disable_vrfy_command = yes
+smtpd_relay_restrictions = permit_sasl_authenticated, reject_unauth_destination
+smtpd_recipient_restrictions = reject_non_fqdn_recipient, reject_unknown_recipient_domain, reject_unauth_destination
+smtpd_sender_restrictions = reject_non_fqdn_sender
+
+# TLS (server). The panel writes the certificate; entrypoint reloads on change.
+smtpd_tls_cert_file = /data/certs/fullchain.pem
+smtpd_tls_key_file = /data/certs/privkey.pem
+smtpd_tls_security_level = may
+smtpd_tls_auth_only = yes
+smtpd_tls_protocols = >=TLSv1.2
+smtpd_tls_mandatory_protocols = >=TLSv1.2
+smtpd_tls_loglevel = 1
+smtpd_tls_received_header = yes
+smtpd_tls_session_cache_database = lmdb:${data_directory}/smtpd_scache
+
+# TLS (client, outbound delivery).
+smtp_tls_security_level = may
+smtp_tls_protocols = >=TLSv1.2
+smtp_tls_loglevel = 1
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtp_tls_session_cache_database = lmdb:${data_directory}/smtp_scache

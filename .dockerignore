@@ -1,0 +1,10 @@
+# Keep the build context small: only Go sources and docker/ are needed.
+.git
+.gitignore
+.superpowers
+docs
+test
+**/*.md
+**/*_test.go
+docker-compose*.yml
+.env

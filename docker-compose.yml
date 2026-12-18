@@ -1,0 +1,106 @@
+# mailbaa: panel + Postfix + Dovecot + Rspamd + Redis + Unbound.
+# Required at run time: MAILBAA_HOSTNAME (e.g. in .env; the entrypoints
+# refuse to start without it). MAILBAA_ACME defaults to true;
+# set MAILBAA_ACME=false for local/dev/e2e (self-signed certificate only).
+name: mailbaa
+
+x-common: &common
+  restart: unless-stopped
+  init: true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  panel:
+    <<: *common
+    build:
+      context: .
+      dockerfile: docker/panel/Dockerfile
+    image: mailbaa/panel:dev
+    environment:
+      MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
+      MAILBAA_ACME: ${MAILBAA_ACME:-true}
+      MAILBAA_ACME_EMAIL: ${MAILBAA_ACME_EMAIL:-}
+    # Lets the unprivileged panel (UID 5002) bind :80/:443 in its namespace.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - mb-db:/data/db
+      - mb-dkim:/data/dkim
+      - mb-certs:/data/certs
+    mem_limit: 128m
+
+  postfix:
+    <<: *common
+    build: docker/postfix
+    image: mailbaa/postfix:dev
+    environment:
+      MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
+    ports:
+      - "25:25"
+      - "465:465"
+      - "587:587"
+    volumes:
+      - mb-db:/data/db
+      - mb-certs:/data/certs:ro
+      - mb-postfix:/var/spool/postfix
+    depends_on: [panel, dovecot, rspamd]
+    mem_limit: 128m
+
+  dovecot:
+    <<: *common
+    build: docker/dovecot
+    image: mailbaa/dovecot:dev
+    environment:
+      MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
+    ports:
+      - "143:143"
+      - "993:993"
+      - "4190:4190"
+    volumes:
+      - mb-db:/data/db
+      - mb-certs:/data/certs:ro
+      - mb-vmail:/var/vmail
+    depends_on: [panel]
+    mem_limit: 192m
+
+  rspamd:
+    <<: *common
+    build: docker/rspamd
+    image: mailbaa/rspamd:dev
+    # GID 5001 (mailbaa): read the panel's DKIM keys and selector map.
+    group_add: ["5001"]
+    volumes:
+      - mb-dkim:/data/dkim:ro
+      - mb-rspamd:/var/lib/rspamd
+    depends_on: [redis, unbound]
+    mem_limit: 384m
+
+  redis:
+    <<: *common
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "300", "10", "--appendonly", "no"]
+    volumes:
+      - mb-redis:/data
+    mem_limit: 96m
+
+  unbound:
+    <<: *common
+    build: docker/unbound
+    image: mailbaa/unbound:dev
+    mem_limit: 64m
+
+volumes:
+  mb-db:
+  mb-dkim:
+  mb-certs:
+  mb-vmail:
+  mb-redis:
+  mb-postfix:
+  mb-rspamd:
