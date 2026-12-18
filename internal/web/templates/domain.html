@@ -18,7 +18,7 @@
       <td>{{.DisplayName}}</td>
       <td>{{mib .Quota}} MiB</td>
       <td>{{if .Active}}{{t $.Lang "common.active"}}{{else}}{{t $.Lang "common.inactive"}}{{end}}</td>
-      <td><a href="/mobileconfig?email={{.Address}}" download>{{t $.Lang "clientsetup.apple_profile"}}</a></td>
+      <td>{{if and .Active $d.Active}}<a href="/mobileconfig?email={{.Address}}" download>{{t $.Lang "clientsetup.apple_profile"}}</a>{{end}}</td>
     </tr>
     {{end}}
     </tbody>

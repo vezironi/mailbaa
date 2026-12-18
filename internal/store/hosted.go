@@ -1,19 +1,9 @@
 package store
 
-// IsHostedDomain reports whether name (any case, Unicode or punycode) is an
-// active domain or an active alias of an active domain, the same set
-// Postfix sees through v_domains. Invalid names are simply not hosted.
-func (s *Store) IsHostedDomain(name string) (bool, error) {
-	ascii, _, err := NormalizeDomain(name)
-	if err != nil {
-		return false, nil
-	}
-	var n int
-	if err := s.DB.QueryRow(`SELECT count(*) FROM v_domains WHERE name=?`, ascii).Scan(&n); err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
+import (
+	"database/sql"
+	"errors"
+)
 
 // HostedDomains returns the punycode names of every active domain and every
 // active alias of an active domain, sorted.
@@ -32,4 +22,26 @@ func (s *Store) HostedDomains() ([]string, error) {
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// HostedLoginDomain returns the domain whose mailboxes log in for name: name
+// itself for an active domain, the target for an active alias of an active
+// domain. ok is false for anything not hosted (including invalid names).
+func (s *Store) HostedLoginDomain(name string) (login string, ok bool, err error) {
+	ascii, _, err := NormalizeDomain(name)
+	if err != nil {
+		return "", false, nil
+	}
+	err = s.DB.QueryRow(`SELECT name FROM domains WHERE name=? AND active=1
+		UNION ALL
+		SELECT d.name FROM domain_aliases da JOIN domains d ON d.id = da.target_domain_id
+		WHERE da.alias_name=? AND da.active=1 AND d.active=1
+		LIMIT 1`, ascii, ascii).Scan(&login)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return login, true, nil
 }

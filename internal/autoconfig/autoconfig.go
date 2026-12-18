@@ -33,9 +33,11 @@ const (
 const notFoundBody = "not found\n"
 
 // Handler serves the auto-configuration routes. lookup reports whether a
-// (lowercase punycode) domain is hosted and active; hostname is the IMAP/SMTP
-// server name put into every response.
-func Handler(lookup func(domain string) bool, hostname string) http.Handler {
+// (lowercase punycode) domain is hosted and active and returns its login
+// domain: the domain itself, or the target domain for a domain alias
+// (mailboxes only exist, and authenticate, on the target). hostname is the
+// IMAP/SMTP server name put into every response.
+func Handler(lookup func(domain string) (loginDomain string, ok bool), hostname string) http.Handler {
 	h := &handler{lookup: lookup, hostname: strings.TrimSpace(hostname)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /mail/config-v1.1.xml", h.thunderbird)
@@ -50,7 +52,7 @@ func Handler(lookup func(domain string) bool, hostname string) http.Handler {
 }
 
 type handler struct {
-	lookup   func(string) bool
+	lookup   func(string) (string, bool)
 	hostname string
 }
 
@@ -62,14 +64,26 @@ func NotFound(w http.ResponseWriter) {
 	io.WriteString(w, notFoundBody)
 }
 
+// hostedAddr is a normalized address on a hosted domain.
+type hostedAddr struct {
+	Address     string // as given, normalized: local@domain (punycode)
+	Domain      string
+	Login       string // the login name: local@login-domain
+	LoginDomain string
+}
+
 // address parses addr and returns it normalized (lowercase local part,
 // punycode domain) when its domain is hosted.
-func (h *handler) address(addr string) (full, domain string, ok bool) {
+func (h *handler) address(addr string) (hostedAddr, bool) {
 	local, domain, err := store.ParseAddress(addr)
-	if err != nil || !h.lookup(domain) {
-		return "", "", false
+	if err != nil {
+		return hostedAddr{}, false
 	}
-	return local + "@" + domain, domain, true
+	login, ok := h.lookup(domain)
+	if !ok || login == "" {
+		return hostedAddr{}, false
+	}
+	return hostedAddr{Address: local + "@" + domain, Domain: domain, Login: local + "@" + login, LoginDomain: login}, true
 }
 
 // --- Thunderbird ---
@@ -99,14 +113,14 @@ type tbConfig struct {
 // thunderbird takes the domain from ?emailaddress=, else from a Host of the
 // form autoconfig.<domain>.
 func (h *handler) thunderbird(w http.ResponseWriter, r *http.Request) {
-	var domain string
+	var domain, login string
 	if addr := r.URL.Query().Get("emailaddress"); addr != "" {
-		_, d, ok := h.address(addr)
+		a, ok := h.address(addr)
 		if !ok {
 			NotFound(w)
 			return
 		}
-		domain = d
+		domain, login = a.Domain, a.LoginDomain
 	} else {
 		host := r.Host
 		if hp, _, err := net.SplitHostPort(host); err == nil {
@@ -118,15 +132,24 @@ func (h *handler) thunderbird(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d, _, err := store.NormalizeDomain(rest)
-		if err != nil || !h.lookup(d) {
+		if err != nil {
+			NotFound(w)
+			return
+		}
+		if login, ok = h.lookup(d); !ok || login == "" {
 			NotFound(w)
 			return
 		}
 		domain = d
 	}
+	// Alias-domain users log in on the target domain.
+	username := "%EMAILADDRESS%"
+	if login != domain {
+		username = "%EMAILLOCALPART%@" + login
+	}
 	srv := func(typ string, port int, socket string) tbServer {
 		return tbServer{Type: typ, Hostname: h.hostname, Port: port, SocketType: socket,
-			Username: "%EMAILADDRESS%", Auth: "password-cleartext"}
+			Username: username, Auth: "password-cleartext"}
 	}
 	c := tbConfig{Version: "1.1"}
 	c.Provider.ID = domain
@@ -196,14 +219,14 @@ func (h *handler) autodiscover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	addr, _, ok := h.address(req.EMailAddress)
+	a, ok := h.address(req.EMailAddress)
 	if !ok {
 		NotFound(w)
 		return
 	}
 	proto := func(typ string, port int) poxProtocol {
 		return poxProtocol{Type: typ, Server: h.hostname, Port: port, DomainRequired: "off",
-			LoginName: addr, SPA: "off", SSL: "on", AuthRequired: "on"}
+			LoginName: a.Login, SPA: "off", SSL: "on", AuthRequired: "on"}
 	}
 	var resp poxResponse
 	resp.NS = poxResponseNS
@@ -239,7 +262,7 @@ func reverseDomain(d string) string {
 }
 
 type plistData struct {
-	Address, Hostname        string
+	Address, Login, Hostname string
 	ProfileID, ProfileUUID   string
 	AccountID, AccountUUID   string
 	DisplayName, Description string
@@ -268,7 +291,7 @@ var plistTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"x": 
 			<key>IncomingMailServerUseSSL</key>
 			<true/>
 			<key>IncomingMailServerUsername</key>
-			<string>{{x .Address}}</string>
+			<string>{{x .Login}}</string>
 			<key>OutgoingMailServerAuthentication</key>
 			<string>EmailAuthPassword</string>
 			<key>OutgoingMailServerHostName</key>
@@ -278,7 +301,7 @@ var plistTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"x": 
 			<key>OutgoingMailServerUseSSL</key>
 			<true/>
 			<key>OutgoingMailServerUsername</key>
-			<string>{{x .Address}}</string>
+			<string>{{x .Login}}</string>
 			<key>PayloadDisplayName</key>
 			<string>{{x .Address}}</string>
 			<key>PayloadIdentifier</key>
@@ -318,16 +341,18 @@ func xmlEscape(s string) string {
 // mobileconfig serves an unsigned profile for ?email=. It carries no
 // password: iOS/macOS asks for it on installation.
 func (h *handler) mobileconfig(w http.ResponseWriter, r *http.Request) {
-	addr, domain, ok := h.address(r.URL.Query().Get("email"))
+	a, ok := h.address(r.URL.Query().Get("email"))
 	if !ok {
 		NotFound(w)
 		return
 	}
+	addr, domain := a.Address, a.Domain
 	profileUUID := uuidV5(profileNamespace, "profile:"+addr)
 	accountUUID := uuidV5(profileNamespace, "account:"+addr)
 	base := reverseDomain(domain) + ".mailbaa"
 	d := plistData{
 		Address:     addr,
+		Login:       a.Login,
 		Hostname:    h.hostname,
 		ProfileID:   base + "." + profileUUID,
 		ProfileUUID: profileUUID,

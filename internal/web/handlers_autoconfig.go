@@ -22,16 +22,17 @@ var autoconfigPaths = []string{
 
 // AutoconfigHandler serves Thunderbird, Outlook and Apple auto-configuration
 // for the hosted domains in st (active domains and active aliases of active
-// domains), pointing clients at the hostname setting. Until the hostname is
+// domains), pointing clients at the hostname setting. Alias-domain users get
+// login names on the target domain, where their mailbox authenticates. Until the hostname is
 // set every request gets the same 404 as an unknown domain.
 func AutoconfigHandler(st *store.Store) http.Handler {
-	lookup := func(domain string) bool {
-		ok, err := st.IsHostedDomain(domain)
+	lookup := func(domain string) (string, bool) {
+		login, ok, err := st.HostedLoginDomain(domain)
 		if err != nil {
 			log.Printf("autoconfig: domain lookup failed: %v", err)
-			return false
+			return "", false
 		}
-		return ok
+		return login, ok
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, err := st.GetSetting("hostname")

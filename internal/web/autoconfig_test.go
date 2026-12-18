@@ -91,3 +91,56 @@ func TestDomainPageClientSetup(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoconfigAliasLoginViaStore(t *testing.T) {
+	e := newEnv(t)
+	if err := e.st.SetSetting("hostname", "mail.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.st.CreateDomain(store.Domain{Name: "ornek.com", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.CreateDomainAlias("takma.com", d.ID); err != nil {
+		t.Fatal(err)
+	}
+	pox := `<Autodiscover><Request><EMailAddress>ali@takma.com</EMailAddress></Request></Autodiscover>`
+	b := expectStatus(t, e.do(httptest.NewRequest("POST", "/autodiscover/autodiscover.xml", strings.NewReader(pox))), 200, "pox alias")
+	if !strings.Contains(b, "<LoginName>ali@ornek.com</LoginName>") {
+		t.Fatalf("alias LoginName:\n%s", b)
+	}
+	b = expectStatus(t, e.get("/mail/config-v1.1.xml?emailaddress=ali@takma.com", nil), 200, "tb alias")
+	if !strings.Contains(b, "<username>%EMAILLOCALPART%@ornek.com</username>") {
+		t.Fatalf("alias username:\n%s", b)
+	}
+}
+
+func TestDomainPageHidesProfileForInactive(t *testing.T) {
+	s := newScoped(t)
+	m, err := s.st.CreateMailbox(s.own.ID, "ali", "password123", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.CreateMailbox(s.own.ID, "veli", "password123", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m.Active = false
+	if err := s.st.UpdateMailbox(m); err != nil {
+		t.Fatal(err)
+	}
+	ss := s.loginAs("admin")
+	page := fmt.Sprintf("/domains/%d", s.own.ID)
+	b := expectStatus(t, s.get(page, ss.c), 200, "domain page")
+	if strings.Contains(b, "mobileconfig?email=ali%40own.com") || !strings.Contains(b, "mobileconfig?email=veli%40own.com") {
+		t.Fatalf("profile links wrong for inactive mailbox")
+	}
+	d := s.own
+	d.Active = false
+	if err := s.st.UpdateDomain(d); err != nil {
+		t.Fatal(err)
+	}
+	b = expectStatus(t, s.get(page, ss.c), 200, "inactive domain page")
+	if strings.Contains(b, "/mobileconfig?") {
+		t.Fatal("profile link shown on inactive domain")
+	}
+}

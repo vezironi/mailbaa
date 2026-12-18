@@ -12,11 +12,18 @@ import (
 
 const host = "mail.example.net"
 
-// hosted: ornek.com and xn--rnek-4qa.com (örnek.com) are active; pasif.com
-// exists but is inactive, so the lookup reports it as not hosted.
+// hosted: ornek.com and xn--rnek-4qa.com (örnek.com) are active domains;
+// takma.com is an active alias of ornek.com. pasif.com exists but is
+// inactive, so the lookup reports it as not hosted.
 func testHandler() http.Handler {
-	return Handler(func(d string) bool {
-		return d == "ornek.com" || d == "xn--rnek-4qa.com"
+	return Handler(func(d string) (string, bool) {
+		switch d {
+		case "ornek.com", "xn--rnek-4qa.com":
+			return d, true
+		case "takma.com":
+			return "ornek.com", true
+		}
+		return "", false
 	}, host)
 }
 
@@ -316,7 +323,7 @@ func TestUnknownDomain404SameBody(t *testing.T) {
 func TestXMLEscaping(t *testing.T) {
 	// A hostname with XML metacharacters (not realistic, but the output must
 	// stay well-formed whatever the inputs).
-	h := Handler(func(string) bool { return true }, `mail.example.net"><x>&`)
+	h := Handler(func(d string) (string, bool) { return d, true }, `mail.example.net"><x>&`)
 	rec := do(t, h, httptest.NewRequest(http.MethodGet, "/mail/config-v1.1.xml?emailaddress=a@ornek.com", nil))
 	if strings.Contains(rec.Body.String(), "<x>") {
 		t.Fatalf("unescaped: %s", rec.Body.String())
@@ -325,4 +332,76 @@ func TestXMLEscaping(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "<x>") {
 		t.Fatalf("unescaped plist: %s", rec.Body.String())
 	}
+}
+
+// Users of an alias domain log in with <local>@<target-domain>: Dovecot only
+// knows mailbox addresses on the target domain (R23).
+func TestAliasDomainLoginName(t *testing.T) {
+	h := testHandler()
+
+	// Thunderbird: the address parameter and the Host form both apply.
+	req := httptest.NewRequest(http.MethodGet, "/mail/config-v1.1.xml?emailaddress=Ali@takma.com", nil)
+	c := parseTB(t, do(t, h, req))
+	req = httptest.NewRequest(http.MethodGet, "/mail/config-v1.1.xml", nil)
+	req.Host = "autoconfig.takma.com"
+	c2 := parseTB(t, do(t, h, req))
+	for _, cfg := range []tTBConfig{c, c2} {
+		if cfg.Provider.ID != "takma.com" || cfg.Provider.Domain[0] != "takma.com" {
+			t.Errorf("provider = %+v", cfg.Provider)
+		}
+		all := append(append([]tTBServer{}, cfg.Provider.Incoming...), cfg.Provider.Outgoing...)
+		if len(all) != 3 {
+			t.Fatalf("servers = %+v", all)
+		}
+		for _, s := range all {
+			if s.Username != "%EMAILLOCALPART%@ornek.com" {
+				t.Errorf("%s:%d username = %q", s.Type, s.Port, s.Username)
+			}
+		}
+	}
+
+	// Outlook.
+	body := strings.Replace(tPOXRequest, "%s", "Ali@takma.com", 1)
+	rec := do(t, h, httptest.NewRequest(http.MethodPost, "/autodiscover/autodiscover.xml", strings.NewReader(body)))
+	var r tPOXResponse
+	if err := xml.Unmarshal(rec.Body.Bytes(), &r); err != nil {
+		t.Fatalf("parse: %v\n%s", err, rec.Body.String())
+	}
+	if len(r.Response.Account.Protocol) != 2 {
+		t.Fatalf("protocols %+v", r.Response.Account.Protocol)
+	}
+	for _, p := range r.Response.Account.Protocol {
+		if p.LoginName != "ali@ornek.com" {
+			t.Errorf("%s LoginName = %q", p.Type, p.LoginName)
+		}
+	}
+
+	// Apple: usernames on the target, the account address stays the alias.
+	pl := do(t, h, httptest.NewRequest(http.MethodGet, "/mobileconfig?email=Ali@takma.com", nil)).Body.String()
+	for _, want := range []string{
+		"<key>EmailAddress</key>\n\t\t\t<string>ali@takma.com</string>",
+		"<key>IncomingMailServerUsername</key>\n\t\t\t<string>ali@ornek.com</string>",
+		"<key>OutgoingMailServerUsername</key>\n\t\t\t<string>ali@ornek.com</string>",
+		"<string>com.takma.mailbaa",
+	} {
+		if !strings.Contains(pl, want) {
+			t.Errorf("profile lacks %q:\n%s", want, pl)
+		}
+	}
+}
+
+// A primary domain keeps the plain address as the login name.
+func TestPrimaryDomainLoginName(t *testing.T) {
+	h := testHandler()
+	c := parseTB(t, do(t, h, httptest.NewRequest(http.MethodGet, "/mail/config-v1.1.xml?emailaddress=ali@ornek.com", nil)))
+	for _, s := range append(append([]tTBServer{}, c.Provider.Incoming...), c.Provider.Outgoing...) {
+		if s.Username != "%EMAILADDRESS%" {
+			t.Errorf("username = %q", s.Username)
+		}
+	}
+	pl := do(t, h, httptest.NewRequest(http.MethodGet, "/mobileconfig?email=ali@ornek.com", nil)).Body.String()
+	if !strings.Contains(pl, "<key>IncomingMailServerUsername</key>\n\t\t\t<string>ali@ornek.com</string>") {
+		t.Errorf("primary profile username wrong:\n%s", pl)
+	}
+	// Outlook primary LoginName is pinned in TestAutodiscoverPOX.
 }
