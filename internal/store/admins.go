@@ -8,7 +8,14 @@ import (
 
 	"mailbaa/internal/authz"
 	"mailbaa/internal/passwd"
+	"modernc.org/sqlite"
 )
+
+// isForeignKey reports a SQLite FOREIGN KEY constraint violation.
+func isForeignKey(err error) bool {
+	var se *sqlite.Error
+	return errors.As(err, &se) && se.Code() == 787 // SQLITE_CONSTRAINT_FOREIGNKEY
+}
 
 // Admin is a panel administrator. Role is "super" or "domain"; a super admin
 // has no DomainIDs (all domains are implied).
@@ -77,6 +84,9 @@ func setAdminDomains(tx *sql.Tx, adminID int64, role string, ids []int64) error 
 	}
 	for _, id := range ids {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO admin_domains(admin_id, domain_id) VALUES(?,?)`, adminID, id); err != nil {
+			if isForeignKey(err) {
+				return ErrNotFound // nonexistent domain id
+			}
 			return err
 		}
 	}

@@ -50,6 +50,9 @@ func (p Principal) DomainScope() []int64 {
 	if p.IsSuper() {
 		return nil
 	}
+	if p.Role != RoleDomain {
+		return []int64{}
+	}
 	out := make([]int64, len(p.DomainIDs))
 	copy(out, p.DomainIDs)
 	return out

@@ -156,3 +156,23 @@ func TestUpdateAdminReplacesDomains(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+func TestAdminNonexistentDomainID(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.CreateAdmin("bob", "password123", "domain", []int64{999}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := s.GetAdminByUsername("bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("admin must not be created")
+	}
+	d, _ := s.CreateDomain(Domain{Name: "a.com", Active: true})
+	a, _ := s.CreateAdmin("bob", "password123", "domain", []int64{d.ID})
+	a.DomainIDs = []int64{999}
+	if err := s.UpdateAdmin(a); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update: %v", err)
+	}
+	g, _ := s.GetAdmin(a.ID)
+	if len(g.DomainIDs) != 1 || g.DomainIDs[0] != d.ID {
+		t.Fatalf("update must roll back: %+v", g)
+	}
+}
