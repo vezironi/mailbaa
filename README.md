@@ -1,3 +1,5 @@
+# IN DEVELOPMENT 
+
 # mailbaa
 
 A lightweight mail server you run on your own machine: an admin panel +
