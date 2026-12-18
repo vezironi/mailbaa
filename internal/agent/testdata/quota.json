@@ -1,0 +1,1 @@
+[{"username":"ali@ornek.test","quota name":"User quota","type":"STORAGE","value":"12","limit":"1024","percent":"1"},{"username":"ali@ornek.test","quota name":"User quota","type":"MESSAGE","value":"3","limit":"-","percent":"0"},{"username":"veli@ornek.test","quota name":"User quota","type":"STORAGE","value":"0","limit":"-","percent":"0"}]

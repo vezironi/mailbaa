@@ -1,0 +1,3 @@
+# Postfix sqlite lookup table; reads only the mailbaa views.
+dbpath = /data/db/mailbaa.db
+query = SELECT owner FROM v_sender_login WHERE address = lower('%s')

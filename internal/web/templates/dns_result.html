@@ -1,0 +1,46 @@
+{{define "title"}}{{t .Lang "dns.result_title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<div class="page-header">
+  <div>
+    <p class="crumb"><a href="{{$p.Target.BackURL}}">{{t .Lang "common.back"}}</a></p>
+    <h1>{{t .Lang "dns.result_title"}}{{with $p.Target.Title}}: {{.}}{{end}}</h1>
+  </div>
+  <div class="page-actions"><a class="btn btn-secondary" href="{{$p.Target.BackURL}}">{{t .Lang "dns.again"}}</a></div>
+</div>
+<p class="alert {{if $p.Failed}}alert-warn{{else}}alert-ok{{end}}" role="status">{{t .Lang "dns.result_summary" $p.Done $p.Failed $p.Untouched}}</p>
+
+<section class="card" aria-labelledby="result-h">
+  <div class="card-header"><h2 id="result-h">{{t .Lang "dns.result_card"}}</h2></div>
+  <div class="table-wrap"><table class="dns data">
+    <thead><tr>
+      <th scope="col">{{t .Lang "dns.col_purpose"}}</th>
+      <th scope="col">{{t .Lang "dns.name"}}</th>
+      <th scope="col">{{t .Lang "dns.type"}}</th>
+      <th scope="col">{{t .Lang "dns.col_result"}}</th>
+    </tr></thead>
+    <tbody>
+    {{range $p.Rows}}
+    <tr>
+      <td>{{t $.Lang .Purpose}}</td>
+      <td><code class="wrap">{{.Name}}</code></td>
+      <td>{{.Type}}</td>
+      <td class="wrap-cell">{{if .ErrKey}}<span class="badge badge-fail">{{t $.Lang .Outcome}}</span> {{if .ErrCode}}{{t $.Lang .ErrKey .ErrCode}}{{else}}{{t $.Lang .ErrKey}}{{end}}{{else}}{{t $.Lang .Outcome}}{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{if not $p.Check}}<div class="card-footer start"><p>{{t .Lang "dns.result_note"}}</p></div>{{end}}
+</section>
+{{with $p.Check}}
+<section class="card" id="dns-check" aria-labelledby="dns-check-h">
+  <div class="card-header"><h2 id="dns-check-h">{{t $.Lang "check.title"}}</h2></div>
+  <div class="card-body">
+    <p class="alert alert-warn" role="status">{{t $.Lang "check.propagation"}}</p>
+    {{template "checkreport" .}}
+  </div>
+</section>
+{{else}}
+{{if $p.CheckSkipped}}<p class="alert alert-warn" role="status">{{t .Lang "check.skipped"}} <a href="/domains/{{$p.Target.DomainID}}#dns-check">{{t .Lang "dns.check_link"}}</a></p>{{end}}
+{{end}}
+{{end}}

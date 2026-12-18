@@ -1,0 +1,58 @@
+{{define "title"}}{{t .Lang "cftokens.title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<div class="page-header">
+  <div>
+    {{if $p.Return}}<p class="crumb"><a href="{{$p.Return}}">{{t .Lang "common.back"}}</a></p>{{end}}
+    <h1>{{t .Lang "cftokens.title"}}</h1>
+  </div>
+</div>
+<p class="page-intro">{{t .Lang "cftokens.intro"}}</p>
+{{with $p.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+
+<section class="card" aria-labelledby="tokens-h">
+  <div class="card-header"><h2 id="tokens-h">{{t .Lang "cftokens.list_title"}}{{with $p.Tokens}}<span class="count">{{len .}}</span>{{end}}</h2></div>
+  {{if $p.Tokens}}
+  <div class="table-wrap"><table class="data cards-sm">
+    <thead><tr><th scope="col">{{t .Lang "cftokens.col_label"}}</th><th scope="col">{{t .Lang "cftokens.col_last4"}}</th><th scope="col">{{t .Lang "cftokens.col_created"}}</th><th scope="col" class="actions"><span class="sr-only">{{t .Lang "common.delete"}}</span></th></tr></thead>
+    <tbody>
+    {{range $p.Tokens}}
+    <tr>
+      <td>{{.Label}}</td>
+      <td><code>…{{.Last4}}</code></td>
+      <td class="nowrap" data-label="{{t $.Lang "cftokens.col_created"}}">{{.CreatedAt}}</td>
+      <td class="actions">
+        <form method="post" action="/cloudflare/tokens/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="danger">{{t $.Lang "common.delete"}}<span class="sr-only"> {{.Label}}</span></button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<div class="empty"><p>{{t .Lang "cftokens.empty"}}</p></div>{{end}}
+</section>
+
+<section class="card" id="new-token" aria-labelledby="new-token-h">
+  <div class="card-header"><h2 id="new-token-h">{{t .Lang "cftokens.new"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/cloudflare/tokens" class="form-wide">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{with $p.Return}}<input type="hidden" name="return" value="{{.}}">{{end}}
+    <div class="fields">
+      <div class="field">
+        <label for="cf_label">{{t .Lang "cftokens.label"}}</label>
+        <input id="cf_label" name="label" value="{{$p.Label}}" maxlength="64" required>
+      </div>
+      <div class="field">
+        <label for="cf_token">{{t .Lang "cftokens.token"}}</label>
+        <input id="cf_token" name="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="cf_token_hint" required>
+      </div>
+    </div>
+    <p id="cf_token_hint" class="field-help">{{t .Lang "cftokens.token_hint"}}</p>
+    <div class="form-actions"><button type="submit">{{t .Lang "cftokens.add"}}</button></div>
+  </form>
+  </div>
+</section>
+{{end}}

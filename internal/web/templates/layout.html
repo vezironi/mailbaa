@@ -1,0 +1,142 @@
+{{define "checkreport"}}{{/* . is a *checkView */}}
+<p class="check-summary"><span class="badge badge-{{.Worst}}">{{t .Lang (printf "check.status.%s" .Worst)}}</span> <span class="muted">{{t .Lang "check.checked_at" .CheckedAt}}</span></p>
+<div class="table-wrap"><table class="check">
+  <thead><tr>
+    <th scope="col">{{t .Lang "check.col_item"}}</th>
+    <th scope="col">{{t .Lang "check.col_result"}}</th>
+    <th scope="col">{{t .Lang "check.col_detail"}}</th>
+  </tr></thead>
+  <tbody>
+  {{range .Items}}
+  <tr>
+    <td>{{t $.Lang .Key}}</td>
+    <td><span class="badge badge-{{.Status}}">{{t $.Lang (printf "check.result.%s" .Status)}}</span></td>
+    <td>{{if .Arg}}{{t $.Lang .Detail .Arg}}{{else}}{{t $.Lang .Detail}}{{end}}{{with .Found}}<br><span class="muted">{{t $.Lang "check.found"}}:</span> <code class="wrap">{{.}}</code>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{end}}
+{{define "unknown"}}{{/* . is the language */}}<span aria-hidden="true">—</span><span class="sr-only">{{t . "overview.unknown"}}</span>{{end}}
+{{define "domaintable"}}{{/* . is the pageData of the overview or the domain list */}}
+{{if .Data.Domains}}
+<div class="table-wrap" id="domain-table"><table class="data domains">
+  <thead><tr>
+    <th scope="col">{{t .Lang "domains.col_name"}}</th>
+    <th scope="col" class="num">{{t .Lang "domains.col_mailboxes"}}</th>
+    <th scope="col" class="num">{{t .Lang "domains.col_usage"}}</th>
+    <th scope="col">{{t .Lang "domains.col_dns"}}</th>
+    <th scope="col"><span class="sr-only">{{t .Lang "domains.open"}}</span></th>
+  </tr></thead>
+  <tbody>
+  {{range .Data.Domains}}
+  <tr{{if not .Domain.Active}} class="inactive"{{end}}>
+    <td><a href="/domains/{{.Domain.ID}}">{{.Domain.DisplayName}}</a>{{if not .Domain.Active}} <span class="tag">{{t $.Lang "common.inactive"}}</span>{{end}}</td>
+    <td class="num" data-label="{{t $.Lang "domains.col_mailboxes"}}">{{.Mailboxes}}{{if .Domain.MaxMailboxes}}<span class="muted"> / {{.Domain.MaxMailboxes}}</span>{{end}}</td>
+    <td class="num" data-label="{{t $.Lang "domains.col_usage"}}">{{if .UsedKnown}}{{size .Used}}{{else}}{{template "unknown" $.Lang}}{{end}}<span class="muted"> / {{size .Quota}}</span></td>
+    <td class="dns"><a class="badge badge-{{.Check}}" href="/domains/{{.Domain.ID}}#dns-check">{{t $.Lang (printf "check.status.%s" .Check)}}</a></td>
+    <td class="row-action"><a class="btn btn-secondary btn-sm" href="/domains/{{.Domain.ID}}">{{t $.Lang "domains.open"}}<span class="sr-only"> {{.Domain.DisplayName}}</span></a></td>
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{else}}
+<div class="empty" id="domain-table">
+  <h2>{{t .Lang "overview.empty_title"}}</h2>
+  {{if .Data.CanCreate}}
+  <p>{{t .Lang "overview.empty_super"}}</p>
+  <a class="btn btn-primary" href="/domains/new">{{template "icon" "plus"}}<span>{{t .Lang "domains.new"}}</span></a>
+  {{else}}
+  <p>{{t .Lang "domains.empty"}} {{t .Lang "overview.empty_domain"}}</p>
+  {{end}}
+</div>
+{{end}}
+{{end}}
+{{define "icon"}}<svg class="icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#i-{{.}}"/></svg>{{end}}
+{{define "layout"}}<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{template "title" .}} · {{t .Lang "app.name"}}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+{{if or .LoggedIn .Me}}<body class="shell">
+<a class="skip-link" href="#main">{{t .Lang "layout.skip"}}</a>
+<input type="checkbox" id="nav-toggle" class="nav-toggle">
+<div class="app">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="{{if .Me}}/me{{else}}/{{end}}">{{t .Lang "app.name"}}</a>
+      <label for="nav-toggle" class="icon-btn nav-close" aria-hidden="true">{{template "icon" "close"}}</label>
+    </div>
+    <nav class="nav" aria-label="{{t .Lang "layout.nav_label"}}">
+    {{if .Me}}
+      <ul class="nav-list">
+        <li><a href="/me"{{if eq .Nav "me"}} aria-current="page"{{end}}>{{template "icon" "mail"}}<span>{{t .Lang "nav.me"}}</span></a></li>
+      </ul>
+    {{else if .Principal.IsSuper}}
+      <p class="nav-group" id="nav-g-mail">{{t .Lang "nav.group_mail"}}</p>
+      <ul class="nav-list" aria-labelledby="nav-g-mail">
+        <li><a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>{{template "icon" "overview"}}<span>{{t .Lang "nav.overview"}}</span></a></li>
+        <li><a href="/domains"{{if eq .Nav "domains"}} aria-current="page"{{end}}>{{template "icon" "domains"}}<span>{{t .Lang "nav.domains"}}</span></a></li>
+        <li><a href="/queue"{{if eq .Nav "queue"}} aria-current="page"{{end}}>{{template "icon" "queue"}}<span>{{t .Lang "nav.queue"}}</span></a></li>
+      </ul>
+      <p class="nav-group" id="nav-g-server">{{t .Lang "nav.group_server"}}</p>
+      <ul class="nav-list" aria-labelledby="nav-g-server">
+        <li><a href="/logs"{{if eq .Nav "logs"}} aria-current="page"{{end}}>{{template "icon" "logs"}}<span>{{t .Lang "nav.logs"}}</span></a></li>
+        <li><a href="/resources"{{if eq .Nav "resources"}} aria-current="page"{{end}}>{{template "icon" "resources"}}<span>{{t .Lang "nav.resources"}}</span></a></li>
+        <li><a href="/security"{{if eq .Nav "security"}} aria-current="page"{{end}}>{{template "icon" "security"}}<span>{{t .Lang "nav.security"}}</span></a></li>
+      </ul>
+      <p class="nav-group" id="nav-g-admin">{{t .Lang "nav.group_admin"}}</p>
+      <ul class="nav-list" aria-labelledby="nav-g-admin">
+        <li><a href="/admins"{{if eq .Nav "admins"}} aria-current="page"{{end}}>{{template "icon" "admins"}}<span>{{t .Lang "nav.admins"}}</span></a></li>
+        <li><a href="/cloudflare/tokens"{{if eq .Nav "cloudflare"}} aria-current="page"{{end}}>{{template "icon" "cloud"}}<span>{{t .Lang "nav.cloudflare"}}</span></a></li>
+        <li><a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>{{template "icon" "settings"}}<span>{{t .Lang "nav.settings"}}</span></a></li>
+        <li><a href="/settings/backup"{{if eq .Nav "backup"}} aria-current="page"{{end}}>{{template "icon" "backup"}}<span>{{t .Lang "nav.backup"}}</span></a></li>
+      </ul>
+    {{else}}
+      <ul class="nav-list">
+        <li><a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>{{template "icon" "overview"}}<span>{{t .Lang "nav.overview"}}</span></a></li>
+        <li><a href="/domains"{{if eq .Nav "domains"}} aria-current="page"{{end}}>{{template "icon" "domains"}}<span>{{t .Lang "nav.domains"}}</span></a></li>
+        <li><a href="/cloudflare/tokens"{{if eq .Nav "cloudflare"}} aria-current="page"{{end}}>{{template "icon" "cloud"}}<span>{{t .Lang "nav.cloudflare"}}</span></a></li>
+      </ul>
+    {{end}}
+    </nav>
+    {{if not .Me}}
+    <ul class="nav-list nav-foot">
+      <li><a href="/account"{{if eq .Nav "account"}} aria-current="page"{{end}}>{{template "icon" "account"}}<span>{{t .Lang "nav.account"}}</span></a></li>
+    </ul>
+    {{end}}
+  </aside>
+  <label for="nav-toggle" class="scrim" aria-hidden="true"></label>
+  <div class="main-col">
+    <header class="topbar">
+      <label for="nav-toggle" class="icon-btn menu-btn">{{template "icon" "menu"}}<span class="sr-only">{{t .Lang "layout.menu"}}</span></label>
+      {{with .Nav}}<span class="topbar-section">{{t $.Lang (printf "nav.%s" .)}}</span>{{end}}
+      <div class="topbar-user">
+        <span class="who">
+          <span class="who-name">{{if .Me}}{{uaddr .Me}}{{else}}{{.Username}}{{end}}</span>
+          <span class="who-role">{{if .Me}}{{t .Lang "layout.role_mailbox"}}{{else if .Principal.IsSuper}}{{t .Lang "layout.role_super"}}{{else}}{{t .Lang "layout.role_domain"}}{{end}}</span>
+        </span>
+        <form method="post" action="{{if .Me}}/me/logout{{else}}/logout{{end}}" class="inline">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button type="submit" class="btn btn-secondary btn-sm">{{template "icon" "logout"}}<span>{{t .Lang "layout.logout"}}</span></button>
+        </form>
+      </div>
+    </header>
+    <main id="main" class="content" tabindex="-1">
+    {{with .CertWarn}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+    {{template "content" .}}
+    </main>
+  </div>
+</div>
+</body>
+{{else}}<body class="auth">
+<main id="main" class="auth-main">
+  <p class="auth-brand">{{t .Lang "app.name"}}</p>
+  {{template "content" .}}
+</main>
+</body>
+{{end}}</html>
+{{end}}

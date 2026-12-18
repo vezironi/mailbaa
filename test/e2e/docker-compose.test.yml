@@ -1,0 +1,67 @@
+# e2e overlay: docker compose -p mailbaa-e2e -f docker-compose.yml \
+#   -f test/e2e/docker-compose.test.yml ...
+# No host ports are published, so it runs next to anything bound to 25/80/443.
+# All traffic comes from the tester container on the compose network.
+# e2e.sh moves the internal network to MAILBAA_SUBNET=172.31.249.0/24 so it
+# does not collide with a real stack on 172.31.250.0/24; tester and cfmock
+# get dynamic addresses.
+services:
+  panel:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+      MAILBAA_ACME: "false"
+      # The DNS wizard talks to the fake Cloudflare API (test/e2e/cfmock).
+      MAILBAA_CF_API_BASE: http://cfmock:8080/client/v4
+  postfix:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+      # Test only: trust the relay sink's throwaway CA for outbound TLS.
+      MAILBAA_TEST_EXTRA_CA: /e2e-ca/ca.pem
+    volumes:
+      - e2e-ca:/e2e-ca:ro
+    depends_on: [smtpsink]
+  dovecot:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+  rspamd:
+    volumes:
+      - ./test/e2e/rspamd-greylist.conf:/etc/rspamd/local.d/greylist.conf:ro
+      # add_header 14 instead of 6: plain test mail scores about 12 here.
+      - ./test/e2e/rspamd-actions.conf:/etc/rspamd/local.d/actions.conf:ro
+      # "X-Mailbaa-E2E: spam" scores 20 (above reject = 15).
+      - ./test/e2e/rspamd-e2e-spam.conf:/etc/rspamd/local.d/multimap.conf:ro
+      - ./test/e2e/rspamd-e2e-spam.map:/etc/rspamd/local.d/e2e_spam.map:ro
+  cfmock:
+    build: ./test/e2e/cfmock
+    image: mailbaa/e2e-cfmock:dev
+    init: true
+    networks: [mailbaa]
+  # Stand-in smarthost for the relay step: STARTTLS + AUTH PLAIN on 587,
+  # received messages as JSON on :8025 (test/e2e/smtpsink).
+  smtpsink:
+    build: ./test/e2e/smtpsink
+    image: mailbaa/e2e-smtpsink:dev
+    init: true
+    environment:
+      SINK_USER: relayuser
+      SINK_PASS: Relay-e2e-Pass1
+      SINK_CA_OUT: /ca/ca.pem
+    # root: writes the CA into the fresh (root-owned) e2e-ca volume.
+    user: "0:0"
+    volumes:
+      - e2e-ca:/ca
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    networks: [mailbaa]
+  tester:
+    build: ./test/e2e
+    image: mailbaa/e2e-tester:dev
+    init: true
+    networks: [mailbaa]
+    depends_on: [panel, postfix, dovecot, cfmock, smtpsink]
+
+volumes:
+  e2e-ca:

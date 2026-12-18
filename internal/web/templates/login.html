@@ -1,0 +1,20 @@
+{{define "title"}}{{t .Lang "login.title"}}{{end}}
+{{define "content"}}
+<section class="login" aria-labelledby="login-h">
+  <h1 id="login-h">{{t .Lang "login.title"}}</h1>
+  {{if .Data.Error}}<p class="alert alert-error" role="alert">{{t .Lang "login.error"}}</p>{{end}}
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="username">{{t .Lang "login.username"}}</label>
+      <input id="username" name="username" value="{{.Data.Username}}" autocomplete="username" required autofocus>
+    </div>
+    <div class="field">
+      <label for="password">{{t .Lang "login.password"}}</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+    </div>
+    <button type="submit">{{t .Lang "login.submit"}}</button>
+  </form>
+  <p class="muted"><a href="/me/login">{{t .Lang "login.mailbox_link"}}</a></p>
+</section>
+{{end}}

@@ -1,0 +1,9 @@
+{{define "title"}}{{t .Lang "domains.title"}}{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>{{t .Lang "domains.title"}}</h1>
+  {{if and .Data.CanCreate .Data.Domains}}<div class="page-actions"><a class="btn btn-primary" href="/domains/new">{{template "icon" "plus"}}<span>{{t .Lang "domains.new"}}</span></a></div>{{end}}
+</div>
+{{with .Data.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
+{{if .Data.Domains}}{{template "domaintable" .}}{{else}}<div class="card">{{template "domaintable" .}}</div>{{end}}
+{{end}}

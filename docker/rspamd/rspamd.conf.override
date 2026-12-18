@@ -1,0 +1,12 @@
+# Per-domain spam action (Plan 3, Task 6): rspamd settings come from the
+# panel as an HTTP map (internal listener :8081, never published; it answers
+# only rspamd's fixed address). The map disables the reject action for
+# recipients in domains whose spam action is "Junk" (internal/spam). Rspamd
+# re-fetches it every map_watch_interval (30s, local.d/options.inc; it never
+# polls faster than that whatever Expires says). The last copy is cached in
+# /var/lib/rspamd (volume mb-rspamd) and used across restarts and while the
+# panel is down (verified); only the very first start, until the first
+# fetch, has no copy: every domain then rejects at 15. By address, not by name: rspamd resolves map
+# hosts through its own resolver (unbound), which does not know the compose
+# service names.
+settings = "http://{= env.PANEL_IP|default('172.31.250.20') =}:8081/rspamd/settings";

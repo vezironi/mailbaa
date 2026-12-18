@@ -1,0 +1,53 @@
+{{define "title"}}{{t .Lang "domain_new.title"}}{{end}}
+{{define "content"}}
+<div class="page-header">
+  <div>
+    <p class="crumb"><a href="/domains">{{t .Lang "common.back_domains"}}</a></p>
+    <h1>{{t .Lang "domain_new.title"}}</h1>
+  </div>
+</div>
+{{with .Data.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{$f := .Data.Form}}
+<section class="card">
+  <div class="card-body">
+  <form method="post" action="/domains" class="form-wide">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="fields">
+      <div class="field wide">
+        <label for="name">{{t .Lang "domain.name"}}</label>
+        <input id="name" name="name" value="{{$f.Name}}" required autofocus spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="active">{{t .Lang "common.status"}}</label>
+        <select id="active" name="active">
+          <option value="1"{{if $f.Active}} selected{{end}}>{{t .Lang "common.active"}}</option>
+          <option value="0"{{if not $f.Active}} selected{{end}}>{{t .Lang "common.inactive"}}</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="max_mailboxes">{{t .Lang "domain.max_mailboxes"}}</label>
+        <input id="max_mailboxes" name="max_mailboxes" inputmode="numeric" value="{{$f.MaxMailboxes}}">
+      </div>
+      <div class="field">
+        <label for="max_total_quota">{{t .Lang "domain.max_total_quota"}}</label>
+        <input id="max_total_quota" name="max_total_quota" inputmode="numeric" value="{{$f.MaxTotalQuota}}">
+      </div>
+      <div class="field">
+        <label for="max_mailbox_quota">{{t .Lang "domain.max_mailbox_quota"}}</label>
+        <input id="max_mailbox_quota" name="max_mailbox_quota" inputmode="numeric" value="{{$f.MaxMailboxQuota}}">
+      </div>
+      <div class="field">
+        <label for="default_quota">{{t .Lang "domain.default_quota"}}</label>
+        <input id="default_quota" name="default_quota" inputmode="numeric" value="{{$f.DefaultQuota}}">
+      </div>
+      <div class="field">
+        <label for="send_limit_per_hour">{{t .Lang "domain.send_limit"}}</label>
+        <input id="send_limit_per_hour" name="send_limit_per_hour" inputmode="numeric" value="{{$f.SendLimit}}">
+      </div>
+      <p class="field-help wide">{{t .Lang "domain.zero_unlimited"}}</p>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "domain_new.submit"}}</button></div>
+  </form>
+  </div>
+</section>
+{{end}}

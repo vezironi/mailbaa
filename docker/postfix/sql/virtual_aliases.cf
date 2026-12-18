@@ -1,0 +1,3 @@
+# Postfix sqlite lookup table; reads only the mailbaa views.
+dbpath = /data/db/mailbaa.db
+query = SELECT goto FROM v_alias_map WHERE source = lower('%s')

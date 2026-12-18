@@ -1,0 +1,79 @@
+# mailbaa Postfix master.cf. chroot is off (column 5 = n) for every service:
+# the SQLite lookups need /data/db, which is outside a chroot.
+# ==========================================================================
+# service type  private unpriv  chroot  wakeup  maxproc command + args
+# ==========================================================================
+smtp      inet  n       -       n       -       -       smtpd
+# Submission (STARTTLS required) and SMTPS (implicit TLS): the only way to
+# relay. SASL login is required and the sender must belong to the login.
+# The panel's hourly send limit is asked at END-OF-DATA ($mailbaa_send_limit
+# in main.cf); its DEFER_IF_PERMIT answer is sent as 451 4.7.1.
+# access_map_defer_code applies to every access(5)/policy "defer" action of
+# the service; on submission/smtps the send-limit policy is the only one
+# (port 25 keeps the default 450).
+submission inet n       -       n       -       -       smtpd
+  -o syslog_name=postfix/submission
+  -o smtpd_tls_security_level=encrypt
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_tls_auth_only=yes
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_sender_restrictions=reject_non_fqdn_sender,reject_sender_login_mismatch
+  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,permit_sasl_authenticated,reject
+  -o smtpd_end_of_data_restrictions=$mailbaa_send_limit
+  -o access_map_defer_code=451
+  -o milter_macro_daemon_name=ORIGINATING
+smtps     inet  n       -       n       -       -       smtpd
+  -o syslog_name=postfix/smtps
+  -o smtpd_tls_wrappermode=yes
+  -o smtpd_tls_security_level=encrypt
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_sender_restrictions=reject_non_fqdn_sender,reject_sender_login_mismatch
+  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,permit_sasl_authenticated,reject
+  -o smtpd_end_of_data_restrictions=$mailbaa_send_limit
+  -o access_map_defer_code=451
+  -o milter_macro_daemon_name=ORIGINATING
+# Internal submission for Dovecot's Sieve (vacation replies): never
+# published; only Dovecot's fixed address ($mailbaa_dovecot_net, this
+# service's own mynetworks) may connect, and only it may relay. No SASL and
+# no TLS (compose network only); the rspamd milter still scans the mail and
+# DKIM-signs it (dkim_signing sign_networks). Port 25 is unchanged.
+10025     inet  n       -       n       -       -       smtpd
+  -o syslog_name=postfix/sieve
+  -o mynetworks=$mailbaa_dovecot_net
+  -o smtpd_client_restrictions=permit_mynetworks,reject
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=
+  -o smtpd_relay_restrictions=permit_mynetworks,reject
+  -o smtpd_recipient_restrictions=permit_mynetworks,reject
+  -o smtpd_data_restrictions=
+  -o smtpd_end_of_data_restrictions=
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_tls_security_level=none
+  -o milter_macro_daemon_name=ORIGINATING
+pickup    unix  n       -       n       60      1       pickup
+cleanup   unix  n       -       n       -       0       cleanup
+qmgr      unix  n       -       n       300     1       qmgr
+tlsmgr    unix  -       -       n       1000?   1       tlsmgr
+rewrite   unix  -       -       n       -       -       trivial-rewrite
+bounce    unix  -       -       n       -       0       bounce
+defer     unix  -       -       n       -       0       bounce
+trace     unix  -       -       n       -       0       bounce
+verify    unix  -       -       n       -       1       verify
+flush     unix  n       -       n       1000?   0       flush
+proxymap  unix  -       -       n       -       -       proxymap
+proxywrite unix -       -       n       -       1       proxymap
+smtp      unix  -       -       n       -       -       smtp
+relay     unix  -       -       n       -       -       smtp
+showq     unix  n       -       n       -       -       showq
+error     unix  -       -       n       -       -       error
+retry     unix  -       -       n       -       -       error
+discard   unix  -       -       n       -       -       discard
+local     unix  -       n       n       -       -       local
+virtual   unix  -       n       n       -       -       virtual
+lmtp      unix  -       -       n       -       -       lmtp
+anvil     unix  -       -       n       -       1       anvil
+scache    unix  -       -       n       -       1       scache
+postlog   unix-dgram n  -       n       -       1       postlogd

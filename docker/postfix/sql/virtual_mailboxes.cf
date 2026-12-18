@@ -1,0 +1,3 @@
+# Postfix sqlite lookup table; reads only the mailbaa views.
+dbpath = /data/db/mailbaa.db
+query = SELECT maildir FROM v_mailboxes WHERE address = lower('%s')

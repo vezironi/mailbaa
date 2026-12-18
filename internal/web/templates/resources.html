@@ -1,0 +1,27 @@
+{{define "title"}}{{t .Lang "resources.title"}}{{end}}
+{{define "content"}}
+<div class="page-header"><div><h1>{{t .Lang "resources.title"}}</h1></div></div>
+{{with .Data.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+<section class="card" aria-labelledby="res-domains-h">
+  <div class="card-header"><h2 id="res-domains-h">{{t .Lang "resources.by_domain"}}</h2></div>
+  {{if .Data.Rows}}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">{{t .Lang "resources.domain"}}</th><th scope="col" class="num">{{t .Lang "resources.mailboxes"}}</th><th scope="col" class="num">{{t .Lang "resources.allocated"}}</th><th scope="col" class="num">{{t .Lang "resources.used"}}</th></tr></thead>
+    <tbody>
+    {{range .Data.Rows}}
+    <tr><td class="wrap-cell">{{.Domain}}</td><td class="num">{{.Mailboxes}}</td><td class="num">{{mib .Allocated}} MiB</td><td class="num">{{mib .Used}} MiB</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<div class="empty"><p>{{t .Lang "admins.no_domains"}}</p></div>{{end}}
+</section>
+<section class="card" aria-labelledby="res-panel-h">
+  <div class="card-header"><h2 id="res-panel-h">{{t .Lang "resources.panel"}}</h2></div>
+  <div class="card-body">
+    <dl class="facts">
+      <dt>{{t .Lang "resources.panel_mem"}}</dt><dd>{{mib .Data.PanelMem}} MiB</dd>
+      <dt>{{t .Lang "resources.go_version"}}</dt><dd><code>{{.Data.GoVersion}}</code></dd>
+    </dl>
+  </div>
+</section>
+{{end}}

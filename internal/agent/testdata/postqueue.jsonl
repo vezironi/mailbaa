@@ -1,0 +1,2 @@
+{"queue_name": "deferred", "queue_id": "4BC2D1E0A3F", "arrival_time": 1766000000, "message_size": 1186, "forced_expire": false, "sender": "ali@ornek.test", "recipients": [{"address": "x@example.com", "delay_reason": "connect to example.com[192.0.2.1]:25: Connection refused"}, {"address": "y@example.com"}]}
+{"queue_name": "active", "queue_id": "7F01A2B3C4", "arrival_time": 1766000100, "message_size": 512, "forced_expire": false, "sender": "", "recipients": [{"address": "veli@ornek.test"}]}

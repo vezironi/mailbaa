@@ -1,0 +1,88 @@
+{{define "title"}}{{uaddr .Data.Mailbox.Address}}{{end}}
+{{define "content"}}
+{{$m := .Data.Mailbox}}
+<div class="page-header">
+  <div>
+    <p class="crumb"><a href="/domains/{{$m.DomainID}}">{{t .Lang "mailbox.back" .Data.Domain.DisplayName}}</a></p>
+    <h1>{{uaddr $m.Address}}</h1>
+    <div class="page-meta">
+      {{if $m.Active}}<span class="badge badge-ok">{{t .Lang "common.active"}}</span>{{else}}<span class="badge badge-none">{{t .Lang "common.inactive"}}</span>{{end}}
+      {{with $m.DisplayName}}<span>{{.}}</span>{{end}}
+    </div>
+  </div>
+</div>
+{{with .Data.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+
+<div class="card-grid">
+<section class="card" aria-labelledby="mb-settings-h">
+  <div class="card-header"><h2 id="mb-settings-h">{{t .Lang "mailbox.settings"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/mailboxes/{{$m.ID}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="display_name">{{t .Lang "mailbox.display_name"}}</label>
+      <input id="display_name" name="display_name" value="{{$m.DisplayName}}">
+    </div>
+    <div class="fields">
+      <div class="field">
+        <label for="quota">{{t .Lang "mailbox.quota_mib"}}</label>
+        <input id="quota" name="quota" inputmode="numeric" value="{{.Data.Quota}}">
+      </div>
+      <div class="field">
+        <label for="active">{{t .Lang "common.status"}}</label>
+        <select id="active" name="active">
+          <option value="1"{{if $m.Active}} selected{{end}}>{{t .Lang "common.active"}}</option>
+          <option value="0"{{if not $m.Active}} selected{{end}}>{{t .Lang "common.inactive"}}</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
+  </form>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="mb-password-h">
+  <div class="card-header"><h2 id="mb-password-h">{{t .Lang "mailbox.password_title"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/mailboxes/{{$m.ID}}/password">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="password">{{t .Lang "mailbox.new_password"}}</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "mailbox.set_password"}}</button></div>
+  </form>
+  </div>
+</section>
+</div>
+
+<section class="card" aria-labelledby="mb-forward-h">
+  <div class="card-header"><h2 id="mb-forward-h">{{t .Lang "mailbox.forwarding"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/mailboxes/{{$m.ID}}/forwarding" class="form-wide">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="targets">{{t .Lang "mailbox.forward_to"}}</label>
+      <textarea id="targets" name="targets" rows="3" aria-describedby="targets_help">{{.Data.Forward}}</textarea>
+      <span class="field-help" id="targets_help">{{t .Lang "mailbox.forward_hint"}}</span>
+    </div>
+    <label class="field-check"><input type="checkbox" name="keep_copy"{{if .Data.KeepCopy}} checked{{end}}> {{t .Lang "mailbox.keep_copy"}}</label>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
+  </form>
+  </div>
+</section>
+
+<section class="card danger-zone" aria-labelledby="mb-danger-h">
+  <div class="card-header"><h2 id="mb-danger-h">{{t .Lang "common.danger_zone"}}</h2></div>
+  <div class="danger-row">
+    <div>
+      <h3>{{t .Lang "mailbox.delete_title"}}</h3>
+      <p>{{t .Lang "mailbox.delete_hint"}}</p>
+    </div>
+    <form method="post" action="/mailboxes/{{$m.ID}}/delete">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="btn btn-danger">{{t .Lang "mailbox.delete"}}</button>
+    </form>
+  </div>
+</section>
+{{end}}

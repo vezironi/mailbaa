@@ -1,0 +1,50 @@
+{{define "title"}}{{t .Lang "dns.preview_title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<div class="page-header">
+  <div>
+    <p class="crumb"><a href="{{$p.Target.BackURL}}">{{t .Lang "common.back"}}</a></p>
+    <h1>{{t .Lang "dns.preview_title"}}{{with $p.Target.Title}}: {{.}}{{end}}</h1>
+  </div>
+</div>
+{{with $p.Error}}<p class="alert alert-error" role="alert">{{if $p.ErrorArg}}{{t $.Lang . $p.ErrorArg}}{{else}}{{t $.Lang .}}{{end}}</p>{{end}}
+{{range $p.Warnings}}<p class="alert alert-warn" role="status">{{t $.Lang .Key .Name}}</p>{{end}}
+{{if $p.Hash}}
+<p class="page-intro">{{t .Lang "dns.preview_intro"}}</p>
+<form method="post" action="{{$p.Target.ApplyURL}}" class="card plan-card" aria-labelledby="plan-h">
+  <div class="card-header"><h2 id="plan-h">{{t .Lang "dns.preview_card"}}{{with $p.Rows}}<span class="count">{{len .}}</span>{{end}}</h2></div>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="token_id" value="{{$p.TokenID}}">
+  <input type="hidden" name="plan_hash" value="{{$p.Hash}}">
+  <div class="table-wrap"><table class="dns plan">
+    <thead><tr>
+      <th scope="col">{{t .Lang "dns.col_purpose"}}</th>
+      <th scope="col">{{t .Lang "dns.type"}}</th>
+      <th scope="col">{{t .Lang "dns.col_wanted"}}</th>
+      <th scope="col">{{t .Lang "dns.col_existing"}}</th>
+      <th scope="col">{{t .Lang "dns.col_action"}}</th>
+      <th scope="col">{{t .Lang "dns.col_choice"}}</th>
+    </tr></thead>
+    <tbody>
+    {{range $p.Rows}}{{$row := .}}
+    <tr class="kind-{{.RawKind}}">
+      <td class="name" data-label="{{t $.Lang "dns.name"}}"><span class="purpose">{{t $.Lang .Purpose}}</span><code class="wrap">{{.Name}}</code></td>
+      <td>{{.Type}}</td>
+      <td class="value" data-label="{{t $.Lang "dns.col_wanted"}}"><code class="wrap">{{.Value}}</code></td>
+      <td class="existing" data-label="{{t $.Lang "dns.col_existing"}}">{{range .Existing}}<code class="wrap">{{.}}</code>{{else}}<span class="muted">{{t $.Lang "dns.none"}}</span>{{end}}</td>
+      <td class="state"><span class="badge badge-kind-{{.RawKind}}">{{t $.Lang .Kind}}</span><p>{{if .ReasonArg}}{{t $.Lang .Reason .ReasonArg}}{{else}}{{t $.Lang .Reason}}{{end}}</p>{{with .Old}}<p><strong>{{t $.Lang "dns.update_change" . $row.Value}}</strong></p>{{end}}{{with .Suggested}}<p>{{t $.Lang "dns.suggested"}}: <code class="wrap">{{.}}</code></p>{{end}}</td>
+      <td class="choice">{{if eq .RawKind "update"}}<label class="check"><input type="checkbox" name="update_{{.Index}}" value="1" checked> {{t $.Lang "dns.update_apply"}}</label>{{end}}{{if .Choices}}{{$i := .Index}}
+        <fieldset>
+          <legend>{{t $.Lang "dns.choice_legend"}}</legend>
+          {{range .Choices}}<label class="check"><input type="radio" name="choice_{{$i}}" value="{{.}}"{{if eq . "skip"}} checked{{end}}> {{t $.Lang (printf "dns.choice.%s" .)}}</label>{{end}}
+        </fieldset>{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  <div class="apply-bar">
+  {{if $p.HasChanges}}<button type="submit">{{t .Lang "dns.apply_button"}}</button>{{else if $p.ManualOnly}}<p class="alert alert-warn" role="status">{{t .Lang "dns.manual_only"}}</p>{{else}}<p class="alert alert-ok" role="status">{{t .Lang "dns.no_changes"}}</p>{{end}}
+  </div>
+</form>
+{{end}}
+{{end}}

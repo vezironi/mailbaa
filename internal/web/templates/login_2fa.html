@@ -1,0 +1,17 @@
+{{define "title"}}{{t .Lang "login2fa.title"}}{{end}}
+{{define "content"}}
+<section class="login" aria-labelledby="login-h">
+  <h1 id="login-h">{{t .Lang "login2fa.title"}}</h1>
+  <p class="muted">{{t .Lang "login2fa.intro"}}</p>
+  {{if .Data.Error}}<p class="alert alert-error" role="alert">{{t .Lang "login2fa.error"}}</p>{{end}}
+  <form method="post" action="/login/2fa">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="code">{{t .Lang "login2fa.code"}}</label>
+      <input id="code" name="code" class="mono code-input" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="16" required autofocus>
+    </div>
+    <button type="submit">{{t .Lang "login2fa.submit"}}</button>
+  </form>
+  <p class="muted"><a href="/login">{{t .Lang "login2fa.back"}}</a></p>
+</section>
+{{end}}

@@ -1,0 +1,29 @@
+# e2e proxy-mode overlay (test/e2e/e2e-proxy.sh):
+#   docker compose -p mailbaa-e2e-proxy -f docker-compose.yml \
+#     -f docker-compose.proxy.yml -f test/e2e/docker-compose.proxy-test.yml ...
+# Only the panel, an nginx in front of it and a client run. Nothing is
+# published on the host. In production the host's nginx reaches the panel
+# through the compose gateway (the default trusted proxy); here nginx is a
+# container with a fixed address, which is the trusted proxy instead.
+services:
+  panel:
+    ports: !reset []
+    environment:
+      MAILBAA_HOSTNAME: mail.ornek.test
+      MAILBAA_ACME: "false"
+      MAILBAA_TRUSTED_PROXY: ${MAILBAA_IP_PREFIX:-172.31.248}.50/32
+  e2e-nginx:
+    image: nginx:1.27-alpine
+    init: true
+    volumes:
+      - ./test/e2e/proxy-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # The panel's self-signed certificate stands in for the site's.
+      - mb-certs:/certs:ro
+    networks:
+      mailbaa:
+        ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.248}.50
+  e2e-client:
+    build: ./test/e2e
+    image: mailbaa/e2e-tester:dev
+    init: true
+    networks: [mailbaa]

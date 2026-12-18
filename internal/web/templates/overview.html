@@ -1,0 +1,76 @@
+{{define "title"}}{{t .Lang "overview.title"}}{{end}}
+{{define "content"}}
+<div class="page-header">
+  <div>
+    <h1>{{t .Lang "overview.title"}}</h1>
+    {{if .Data.Super}}{{with .Data.Hostname}}<p>{{t $.Lang "overview.server" .}}</p>{{end}}{{else}}<p>{{t .Lang "overview.scope_domain"}}</p>{{end}}
+  </div>
+  {{if and .Data.CanCreate .Data.Domains}}<div class="page-actions"><a class="btn btn-primary" href="/domains/new">{{template "icon" "plus"}}<span>{{t .Lang "domains.new"}}</span></a></div>{{end}}
+</div>
+{{with .Data.Warn}}<p class="alert alert-warn" role="status">{{t $.Lang .}}</p>{{end}}
+
+{{with .Data.Alerts}}
+<section class="card attention" id="alerts" aria-labelledby="alerts-h">
+  <div class="card-header"><h2 id="alerts-h">{{t $.Lang "overview.alerts_title"}}</h2></div>
+  <ul class="attention-list">
+  {{range .}}
+    <li>
+      <span class="sev sev-{{.Level}}">{{t $.Lang (printf "overview.sev_%s" .Level)}}</span>
+      <p>{{if .Arg}}{{t $.Lang .Key .Arg}}{{else}}{{t $.Lang .Key}}{{end}}</p>
+      <a class="btn btn-secondary btn-sm" href="{{.Href}}">{{t $.Lang .Link}}</a>
+    </li>
+  {{end}}
+  </ul>
+</section>
+{{end}}
+
+{{with .Data.Stats}}
+<h2 class="sr-only" id="stats-h">{{t $.Lang "overview.stats_label"}}</h2>
+<dl class="stats">
+  <div class="stat" id="stat-domains">
+    <dt class="stat-label">{{t $.Lang "overview.stat_domains"}}</dt>
+    <dd class="stat-value">{{.Domains}}</dd>
+    {{if .Inactive}}<dd class="stat-sub">{{t $.Lang "overview.stat_domains_inactive" .Inactive}}</dd>{{else if .Domains}}<dd class="stat-sub">{{t $.Lang "overview.stat_domains_active"}}</dd>{{end}}
+  </div>
+  <div class="stat" id="stat-mailboxes">
+    <dt class="stat-label">{{t $.Lang "overview.stat_mailboxes"}}</dt>
+    <dd class="stat-value">{{.Mailboxes}}</dd>
+  </div>
+  <div class="stat" id="stat-used">
+    <dt class="stat-label">{{t $.Lang "overview.stat_used"}}</dt>
+    {{if .UsedErr}}
+    <dd class="stat-value unknown">{{template "unknown" $.Lang}}</dd>
+    <dd class="stat-sub">{{t $.Lang .UsedErr}}</dd>
+    {{else}}
+    <dd class="stat-value">{{size .Used}}</dd>
+    {{if .Allocated}}<dd class="stat-sub">{{t $.Lang "overview.stat_used_alloc" (size .Allocated)}}</dd>{{end}}
+    {{end}}
+  </div>
+  {{if .ShowQueue}}
+  <div class="stat" id="stat-queue">
+    <dt class="stat-label">{{t $.Lang "overview.stat_queue"}}</dt>
+    {{if .QueueErr}}
+    <dd class="stat-value unknown">{{template "unknown" $.Lang}}</dd>
+    <dd class="stat-sub">{{t $.Lang .QueueErr}}</dd>
+    {{else}}
+    <dd class="stat-value">{{.Queue}}</dd>
+    <dd class="stat-sub">{{if .Queue}}<a href="/queue">{{t $.Lang "overview.stat_queue_open"}}</a>{{else}}{{t $.Lang "overview.stat_queue_empty"}}{{end}}</dd>
+    {{end}}
+  </div>
+  {{end}}
+  <div class="stat" id="stat-dns">
+    <dt class="stat-label">{{t $.Lang "overview.stat_dns"}}</dt>
+    <dd class="stat-value{{if .DNSFail}} is-fail{{else if .DNSIssues}} is-warn{{end}}">{{.DNSIssues}}</dd>
+    {{if .DNSFail}}<dd class="stat-sub is-fail">{{t $.Lang "overview.stat_dns_fail" .DNSFail}}</dd>{{end}}
+    {{if .DNSUnchecked}}<dd class="stat-sub">{{t $.Lang "overview.stat_dns_unchecked" .DNSUnchecked}}</dd>{{else if and .Domains (not .DNSIssues)}}<dd class="stat-sub">{{t $.Lang "overview.stat_dns_clean"}}</dd>{{end}}
+  </div>
+</dl>
+{{end}}
+
+<section class="card domains-card" aria-labelledby="domains-h">
+  <div class="card-header">
+    <h2 id="domains-h">{{t .Lang "overview.domains_title"}}</h2>
+  </div>
+  {{template "domaintable" .}}
+</section>
+{{end}}

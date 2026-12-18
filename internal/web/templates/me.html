@@ -1,0 +1,88 @@
+{{define "title"}}{{t .Lang "me.title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<div class="page-header">
+  <div>
+    <h1>{{uaddr $p.Mailbox.Address}}</h1>
+    {{with $p.Mailbox.DisplayName}}<p>{{.}}</p>{{end}}
+  </div>
+</div>
+{{with $p.Error}}<p class="alert alert-error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with $p.Saved}}<p class="alert alert-ok" role="status">{{t $.Lang .}}</p>{{end}}
+
+<section class="card" id="vacation" aria-labelledby="vac-h">
+  <div class="card-header">
+    <h2 id="vac-h">{{t .Lang "me.vacation.title"}}</h2>
+    {{if $p.VacationActive}}<span class="badge badge-ok">{{t .Lang "me.vacation.on"}}</span>{{else}}<span class="badge badge-none">{{t .Lang "me.vacation.off"}}</span>{{end}}
+  </div>
+  <div class="card-body">
+  {{if $p.SieveDown}}<p class="alert alert-error" role="alert">{{t .Lang "me.vacation.unavailable"}}</p>{{end}}
+  {{with $p.OtherActive}}<p class="alert alert-info" role="note">{{t $.Lang "me.vacation.other_active" .}}</p>{{end}}
+  <form method="post" action="/me/vacation" class="form-wide">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="field-check"><input type="checkbox" name="enabled"{{if $p.Vacation.Enabled}} checked{{end}}> {{t .Lang "me.vacation.enabled"}}</label>
+    <div class="field">
+      <label for="subject">{{t .Lang "me.vacation.subject"}}</label>
+      <input id="subject" name="subject" maxlength="200" value="{{$p.Vacation.Subject}}">
+    </div>
+    <div class="field">
+      <label for="body">{{t .Lang "me.vacation.body"}}</label>
+      <textarea id="body" name="body" rows="6" maxlength="10000">{{$p.Vacation.Body}}</textarea>
+    </div>
+    <div class="fields">
+      <div class="field">
+        <label for="start">{{t .Lang "me.vacation.start"}}</label>
+        <input id="start" name="start" type="date" value="{{$p.Vacation.Start}}" aria-describedby="vac_help">
+      </div>
+      <div class="field">
+        <label for="end">{{t .Lang "me.vacation.end"}}</label>
+        <input id="end" name="end" type="date" value="{{$p.Vacation.End}}" aria-describedby="vac_help">
+      </div>
+      <p class="field-help wide" id="vac_help">{{t .Lang "me.vacation.hint"}}</p>
+    </div>
+    {{if $p.OtherActive}}<label class="field-check"><input type="checkbox" name="confirm" value="1"> {{t .Lang "me.vacation.confirm" $p.OtherActive}}</label>{{end}}
+    <div class="form-actions"><button type="submit"{{if $p.SieveDown}} disabled{{end}}>{{t .Lang "common.save"}}</button></div>
+  </form>
+  </div>
+</section>
+
+<div class="card-grid">
+<section class="card" id="forwarding" aria-labelledby="fwd-h">
+  <div class="card-header"><h2 id="fwd-h">{{t .Lang "mailbox.forwarding"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/me/forwarding">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="targets">{{t .Lang "mailbox.forward_to"}}</label>
+      <textarea id="targets" name="targets" rows="3" aria-describedby="targets_help">{{$p.Forward}}</textarea>
+      <span class="field-help" id="targets_help">{{t .Lang "mailbox.forward_hint"}}</span>
+    </div>
+    <label class="field-check"><input type="checkbox" name="keep_copy"{{if $p.KeepCopy}} checked{{end}}> {{t .Lang "mailbox.keep_copy"}}</label>
+    <div class="form-actions"><button type="submit">{{t .Lang "common.save"}}</button></div>
+  </form>
+  </div>
+</section>
+
+<section class="card" id="password" aria-labelledby="pw-h">
+  <div class="card-header"><h2 id="pw-h">{{t .Lang "account.password_title"}}</h2></div>
+  <div class="card-body">
+  <form method="post" action="/me/password">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="old_password">{{t .Lang "account.old_password"}}</label>
+      <input id="old_password" name="old_password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="field">
+      <label for="new_password">{{t .Lang "mailbox.new_password"}}</label>
+      <input id="new_password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+    </div>
+    <div class="field">
+      <label for="new_password2">{{t .Lang "me.password_again"}}</label>
+      <input id="new_password2" name="password2" type="password" autocomplete="new-password" minlength="8" required>
+    </div>
+    <div class="form-actions"><button type="submit">{{t .Lang "account.change_password"}}</button></div>
+  </form>
+  </div>
+</section>
+</div>
+{{end}}
