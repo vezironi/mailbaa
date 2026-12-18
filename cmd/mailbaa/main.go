@@ -125,6 +125,9 @@ func runAdminCreate(args []string, stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
+// firstAdminHint is the documented way to create the first super admin.
+const firstAdminHint = `printf '%s\n' 'PASSWORD' | docker compose exec -T panel mailbaa admin create -username admin -password-stdin -role super`
+
 type serveConfig struct {
 	DBPath, DKIMDir, CertsDir string
 	HTTPAddr, HTTPSAddr       string
@@ -135,8 +138,9 @@ type serveConfig struct {
 
 // prepare runs migrations, records the hostname, writes the DKIM files,
 // ensures a (self-signed fallback) certificate exists and builds the panel
-// handler. The returned func releases the database.
-func prepare(cfg serveConfig) (http.Handler, func(), error) {
+// handler. When no admin exists yet it writes the command that creates the
+// first super admin to out. The returned func releases the database.
+func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 	if strings.TrimSpace(cfg.Hostname) == "" {
 		return nil, nil, errors.New("-hostname is required")
 	}
@@ -166,6 +170,14 @@ func prepare(cfg serveConfig) (http.Handler, func(), error) {
 	}
 	if err := dkim.WriteFiles(cfg.DKIMDir, st); err != nil {
 		return fail(err)
+	}
+	var admins int
+	if err := d.QueryRow(`SELECT count(*) FROM admins`).Scan(&admins); err != nil {
+		return fail(err)
+	}
+	if admins == 0 {
+		fmt.Fprintln(out, "no admin account yet; create the first super admin with:")
+		io.WriteString(out, "  "+firstAdminHint+"\n")
 	}
 	h := web.New(web.Config{DB: d, DKIMDir: cfg.DKIMDir, SecureCookies: true})
 	return h, func() { d.Close() }, nil
@@ -222,7 +234,7 @@ func runServe(args []string, stdout io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	h, closeDB, err := prepare(cfg)
+	h, closeDB, err := prepare(cfg, stdout)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
 		return 1
