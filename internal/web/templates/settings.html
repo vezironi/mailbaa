@@ -43,4 +43,14 @@
   <p class="warn">{{t .Lang "dns.error.no_public_ip"}}</p>
   {{end}}
 </section>
+
+<section id="dns-check">
+  <h2>{{t .Lang "check.server_title"}}</h2>
+  <p class="muted">{{t .Lang "check.server_intro"}}</p>
+  {{with $p.Check}}{{template "checkreport" .}}{{else}}<p><span class="badge badge-none">{{t .Lang "check.status.none"}}</span></p>{{end}}
+  <form method="post" action="/settings/dns/check">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">{{t .Lang "check.button"}}</button>
+  </form>
+</section>
 {{end}}

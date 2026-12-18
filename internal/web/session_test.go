@@ -69,7 +69,8 @@ func newEnvWith(t *testing.T, mod func(*Config)) *env {
 	}
 	clk := &testClock{t: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
 	dkimDir := t.TempDir()
-	cfg := Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now}
+	// No real DNS or network: every lookup is NXDOMAIN, every dial fails.
+	cfg := Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now, Resolver: &fakeDNS{}, Dialer: noDial{}}
 	if mod != nil {
 		mod(&cfg)
 	}

@@ -12,6 +12,7 @@
     <th>{{t .Lang "domains.col_mailboxes"}}</th>
     <th>{{t .Lang "domains.col_quota"}}</th>
     <th>{{t .Lang "domains.col_status"}}</th>
+    <th>{{t .Lang "domains.col_dns"}}</th>
   </tr></thead>
   <tbody>
   {{range .Data.Domains}}
@@ -20,6 +21,7 @@
     <td>{{.Mailboxes}}{{if .Domain.MaxMailboxes}} / {{.Domain.MaxMailboxes}}{{end}}</td>
     <td>{{mib .Quota}} MiB{{if .Domain.MaxTotalQuota}} / {{mib .Domain.MaxTotalQuota}} MiB{{end}}</td>
     <td>{{if .Domain.Active}}{{t $.Lang "common.active"}}{{else}}{{t $.Lang "common.inactive"}}{{end}}</td>
+    <td><a class="badge badge-{{.Check}}" href="/domains/{{.Domain.ID}}#dns-check">{{t $.Lang (printf "check.status.%s" .Check)}}</a></td>
   </tr>
   {{end}}
   </tbody>

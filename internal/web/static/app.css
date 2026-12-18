@@ -36,3 +36,9 @@ textarea:focus-visible, select:focus-visible, a:focus-visible { outline: 2px sol
 pre.zone { background: #fff; border: 1px solid var(--line); padding: .75rem; overflow-x: auto; white-space: pre; }
 table.dns fieldset { border: 0; margin: 0; padding: 0; }
 table.dns legend { font-size: .9em; color: var(--muted); padding: 0; }
+.badge { display: inline-block; padding: 0 .5em; border: 1px solid; border-radius: 3px; font-size: .9em; white-space: nowrap; text-decoration: none; }
+.badge-ok { background: #e6f4ea; color: #1b5e2b; }
+.badge-warn { background: #fff4d6; color: #7a5200; }
+.badge-fail { background: #fbe9ea; color: var(--err); }
+.badge-none { background: #eef0f2; color: var(--muted); }
+.check-summary { display: flex; align-items: center; gap: .75rem; }

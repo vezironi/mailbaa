@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"mailbaa/internal/authz"
 	"mailbaa/internal/cloudflare"
+	"mailbaa/internal/dnscheck"
 	"mailbaa/internal/i18n"
 	"mailbaa/internal/store"
 )
@@ -45,6 +47,10 @@ type Config struct {
 	// DefaultPublicIP is the server's public IP(s) (MAILBAA_PUBLIC_IP), used
 	// while the public_ipv4/public_ipv6 settings were never saved.
 	DefaultPublicIP string
+	// Resolver and Dialer are used by the DNS health check; they default to
+	// the system resolver and a plain net.Dialer.
+	Resolver dnscheck.Resolver
+	Dialer   dnscheck.Dialer
 }
 
 // Server is the panel HTTP handler.
@@ -73,6 +79,12 @@ func New(cfg Config) http.Handler {
 	}
 	if cfg.Log == nil {
 		cfg.Log = os.Stdout
+	}
+	if cfg.Resolver == nil {
+		cfg.Resolver = dnscheck.NewResolver("")
+	}
+	if cfg.Dialer == nil {
+		cfg.Dialer = &net.Dialer{}
 	}
 	s := &Server{
 		cfg:      cfg,
@@ -134,10 +146,12 @@ func (s *Server) routes() {
 	s.app.HandleFunc("GET /domains/{id}/dns", s.handleDomainDNS)
 	s.app.HandleFunc("POST /domains/{id}/dns/preview", s.handleDomainDNSPreview)
 	s.app.HandleFunc("POST /domains/{id}/dns/apply", s.handleDomainDNSApply)
+	s.app.HandleFunc("POST /domains/{id}/dns/check", s.handleDomainDNSCheck)
 	s.app.HandleFunc("GET /settings", s.handleSettings)
 	s.app.HandleFunc("POST /settings", s.handleSettingsSave)
 	s.app.HandleFunc("POST /settings/dns/preview", s.handleServerDNSPreview)
 	s.app.HandleFunc("POST /settings/dns/apply", s.handleServerDNSApply)
+	s.app.HandleFunc("POST /settings/dns/check", s.handleServerDNSCheck)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

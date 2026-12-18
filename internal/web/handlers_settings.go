@@ -18,6 +18,7 @@ type settingsPage struct {
 	Tokens     []store.CFToken
 	Manual     []string
 	Saved      bool
+	Check      *checkView // last server DNS check, nil when never checked
 	Error      string
 }
 
@@ -128,6 +129,14 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	}
 	if errKey == "" {
 		page.Manual = dnsplan.ManualLines(t.Groups[0].Wants)
+	}
+	rep, ok, err := s.store.LastServerDNSCheck()
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if ok {
+		page.Check = newCheckView(r, rep)
 	}
 	s.render(w, r, status, "settings", page)
 }

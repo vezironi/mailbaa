@@ -48,10 +48,11 @@ type wantGroup struct {
 // dnsTarget is what a wizard run manages: one domain with its aliases, or
 // the server hostname.
 type dnsTarget struct {
-	Key    string // apply lock key
-	Label  string // for logs: domain or hostname
-	Title  string // for display
-	Groups []wantGroup
+	DomainID int64  // domain wizard: the domain checked after apply
+	Key      string // apply lock key
+	Label    string // for logs: domain or hostname
+	Title    string // for display
+	Groups   []wantGroup
 	// URLs of the flow.
 	BackURL, PreviewURL, ApplyURL string
 }
@@ -290,6 +291,7 @@ type dnsPreviewPage struct {
 	Rows       []planRowView
 	Warnings   []planWarning
 	HasChanges bool
+	ManualOnly bool // no change to apply, but conflicts to fix by hand
 	Error      string
 	ErrorArg   string
 }
@@ -321,9 +323,9 @@ func recordValue(r cloudflare.Record) string {
 	return v
 }
 
-func previewRows(cp computedPlan) ([]planRowView, bool) {
-	var rows []planRowView
-	changes := false
+// previewRows builds the rows; changes is whether anything can be applied,
+// manual whether a conflict is left that only the user can fix.
+func previewRows(cp computedPlan) (rows []planRowView, changes, manual bool) {
 	for i, pr := range cp.Rows {
 		a := pr.Action
 		v := planRowView{
@@ -354,13 +356,15 @@ func previewRows(cp computedPlan) ([]planRowView, bool) {
 			if c := conflictChoices(a); len(c) > 1 {
 				v.Choices = c
 				changes = true
+			} else if !(a.Reason == "dns.reason.other_mx" && mxOursPresent(a)) {
+				manual = true
 			}
 		} else if a.Kind != dnsplan.Keep {
 			changes = true
 		}
 		rows = append(rows, v)
 	}
-	return rows, changes
+	return rows, changes, manual
 }
 
 func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, status int, t dnsTarget, tokenID int64, cp computedPlan, perr *planError, errKey string) {
@@ -371,7 +375,9 @@ func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, status in
 		return
 	}
 	page.Hash, page.Warnings = cp.Hash, cp.Warnings
-	page.Rows, page.HasChanges = previewRows(cp)
+	var manual bool
+	page.Rows, page.HasChanges, manual = previewRows(cp)
+	page.ManualOnly = manual && !page.HasChanges
 	page.Error = errKey
 	s.render(w, r, status, "dns_preview", page)
 }
@@ -414,6 +420,7 @@ type dnsResultPage struct {
 	Target                  dnsTarget
 	Rows                    []resultRow
 	Done, Failed, Untouched int
+	Check                   *checkView // domain wizard: health check run after the writes
 }
 
 // dnsApply runs the shared apply step for t: re-plan, compare the hash,
@@ -494,6 +501,9 @@ func (s *Server) dnsApply(w http.ResponseWriter, r *http.Request, t dnsTarget) {
 		}
 		page.Rows = append(page.Rows, row)
 	}
+	if t.DomainID != 0 {
+		page.Check = s.checkAfterApply(ctx, r, t.DomainID)
+	}
 	s.render(w, r, http.StatusOK, "dns_result", page)
 }
 
@@ -511,7 +521,7 @@ func (s *Server) logApply(admin, target, typ, name, action, result string) {
 // active domain aliases. errKey is set when no plan is possible.
 func (s *Server) domainTarget(d store.Domain) (t dnsTarget, errKey string, noDKIM bool, err error) {
 	t = dnsTarget{
-		Key: fmt.Sprintf("domain:%d", d.ID), Label: d.Name, Title: d.DisplayName,
+		DomainID: d.ID, Key: fmt.Sprintf("domain:%d", d.ID), Label: d.Name, Title: d.DisplayName,
 		BackURL:    fmt.Sprintf("/domains/%d/dns", d.ID),
 		PreviewURL: fmt.Sprintf("/domains/%d/dns/preview", d.ID),
 		ApplyURL:   fmt.Sprintf("/domains/%d/dns/apply", d.ID),

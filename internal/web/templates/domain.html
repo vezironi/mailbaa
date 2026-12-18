@@ -113,6 +113,16 @@
   </table>
 </section>
 
+<section id="dns-check">
+  <h2>{{t .Lang "check.title"}}</h2>
+  <p class="muted">{{t .Lang "check.intro"}}</p>
+  {{with .Data.Check}}{{template "checkreport" .}}{{else}}<p><span class="badge badge-none">{{t .Lang "check.status.none"}}</span></p>{{end}}
+  <form method="post" action="/domains/{{$d.ID}}/dns/check">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">{{t .Lang "check.button"}}</button>
+  </form>
+</section>
+
 <section>
   <h2>{{t .Lang "domain.settings"}}</h2>
   <form method="post" action="/domains/{{$d.ID}}" class="grid">

@@ -20,6 +20,7 @@ import (
 
 	"mailbaa/internal/db"
 	"mailbaa/internal/dkim"
+	"mailbaa/internal/dnscheck"
 	"mailbaa/internal/secret"
 	"mailbaa/internal/store"
 	"mailbaa/internal/tlscert"
@@ -218,7 +219,8 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, func(), error) {
 		io.WriteString(out, "  "+firstAdminHint+"\n")
 	}
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
-		DefaultPublicIP: os.Getenv("MAILBAA_PUBLIC_IP")})
+		DefaultPublicIP: os.Getenv("MAILBAA_PUBLIC_IP"),
+		Resolver:        dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER"))})
 	return h, closeDBs, nil
 }
 

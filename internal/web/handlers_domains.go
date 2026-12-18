@@ -16,7 +16,8 @@ const defaultQuotaBytes = 1 << 30 // used when a domain's default quota is set t
 type domainRow struct {
 	Domain    store.Domain
 	Mailboxes int64
-	Quota     int64 // sum of mailbox quotas, bytes
+	Quota     int64  // sum of mailbox quotas, bytes
+	Check     string // worst status of the last DNS check: ok, warn, fail; none
 }
 
 type domainsPage struct {
@@ -134,7 +135,16 @@ func (s *Server) handleDomains(w http.ResponseWriter, r *http.Request) {
 	page := domainsPage{CanCreate: p.CanCreateDomain(), Warn: warnKey(r)}
 	for _, d := range domains {
 		st := stats[d.ID]
-		page.Domains = append(page.Domains, domainRow{Domain: d, Mailboxes: st.Count, Quota: st.Quota})
+		row := domainRow{Domain: d, Mailboxes: st.Count, Quota: st.Quota, Check: "none"}
+		rep, ok, err := s.store.LastDNSCheck(d.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if ok {
+			row.Check = string(rep.Worst())
+		}
+		page.Domains = append(page.Domains, row)
 	}
 	s.render(w, r, http.StatusOK, "domains", page)
 }
@@ -203,8 +213,9 @@ type domainPage struct {
 	DNS             []dnsRecord
 	HostnameMissing bool
 	DKIMMissing     bool
-	Error           string // i18n key
-	Warn            string // i18n key
+	Check           *checkView // last DNS check, nil when never checked
+	Error           string     // i18n key
+	Warn            string     // i18n key
 	// Submitted values of the form that failed, to show them back.
 	MailboxForm, AliasForm, DomainAliasForm url.Values
 }
@@ -233,6 +244,10 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 		return
 	}
 	if page.DNS, page.HostnameMissing, page.DKIMMissing, err = s.dnsRecords(d); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if page.Check, err = s.lastCheckView(r, d.ID); err != nil {
 		s.serverError(w, r, err)
 		return
 	}

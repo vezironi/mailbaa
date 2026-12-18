@@ -22,6 +22,14 @@
   {{end}}
   </tbody>
 </table>
+{{with $p.Check}}
+<section id="dns-check">
+  <h2>{{t $.Lang "check.title"}}</h2>
+  <p class="warn" role="status">{{t $.Lang "check.propagation"}}</p>
+  {{template "checkreport" .}}
+</section>
+{{else}}
 <p class="muted">{{t .Lang "dns.result_note"}}</p>
+{{end}}
 <p><a href="{{$p.Target.BackURL}}">{{t .Lang "dns.again"}}</a></p>
 {{end}}

@@ -39,7 +39,7 @@
     {{end}}
     </tbody>
   </table>
-  {{if $p.HasChanges}}<p><button type="submit">{{t .Lang "dns.apply_button"}}</button></p>{{else}}<p role="status">{{t .Lang "dns.no_changes"}}</p>{{end}}
+  {{if $p.HasChanges}}<p><button type="submit">{{t .Lang "dns.apply_button"}}</button></p>{{else if $p.ManualOnly}}<p class="warn" role="status">{{t .Lang "dns.manual_only"}}</p>{{else}}<p role="status">{{t .Lang "dns.no_changes"}}</p>{{end}}
 </form>
 {{end}}
 {{end}}

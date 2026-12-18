@@ -91,7 +91,11 @@ func (s *Server) handleCFTokenCreate(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := s.cfg.NewCF(tok).VerifyToken(ctx); err != nil {
-		if errors.Is(err, cloudflare.ErrUnauthorized) {
+		var ae *cloudflare.APIError
+		// A 4xx other than rate limiting is Cloudflare refusing this token
+		// (e.g. code 1000 invalid token, 6003/6111 malformed header).
+		if errors.Is(err, cloudflare.ErrUnauthorized) ||
+			(errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests) {
 			fail(http.StatusUnprocessableEntity, "error.cf_token_invalid")
 			return
 		}

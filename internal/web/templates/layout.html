@@ -1,3 +1,22 @@
+{{define "checkreport"}}{{/* . is a *checkView */}}
+<p class="check-summary"><span class="badge badge-{{.Worst}}">{{t .Lang (printf "check.status.%s" .Worst)}}</span> <span class="muted">{{t .Lang "check.checked_at" .CheckedAt}}</span></p>
+<table class="check">
+  <thead><tr>
+    <th scope="col">{{t .Lang "check.col_item"}}</th>
+    <th scope="col">{{t .Lang "check.col_result"}}</th>
+    <th scope="col">{{t .Lang "check.col_detail"}}</th>
+  </tr></thead>
+  <tbody>
+  {{range .Items}}
+  <tr>
+    <td>{{t $.Lang .Key}}</td>
+    <td><span class="badge badge-{{.Status}}">{{t $.Lang (printf "check.result.%s" .Status)}}</span></td>
+    <td>{{if .Arg}}{{t $.Lang .Detail .Arg}}{{else}}{{t $.Lang .Detail}}{{end}}{{with .Found}}<br><span class="muted">{{t $.Lang "check.found"}}:</span> <code class="wrap">{{.}}</code>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
 {{define "layout"}}<!DOCTYPE html>
 <html lang="{{.Lang}}">
 <head>
