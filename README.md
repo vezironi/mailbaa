@@ -335,9 +335,10 @@ ve yalnızca Dovecot'un sabit adresinden gelen öğretme isteklerini kabul eder.
 (yönetici sayfasında da `/me`'de de; kutunun kendisinde kopya tutmak
 sayılmaz). Daha fazlası gerekirse yönetici bir takma ad (alias) oluşturur.
 Yönlendirme, domainin spam kurallarının kutuya bıraktığı her postayı
-gönderir: spam eylemi **Junk klasörüne taşı** olan bir domainde yüksek puanlı
-(Junk'a giden) postalar da yönlendirilir ve bu, sunucunuzun dışarıdaki
-itibarını etkileyebilir. Yönlendirmeler spam'e karşı ayrıca süzülmez.
+gönderir: Junk'a konacak (6 ve üstü puanlı) postalar da yönlendirilir; spam
+eylemi **Junk klasörüne taşı** olan bir domainde 15 üstü puanlı postalar da.
+Bu, sunucunuzun dışarıdaki itibarını etkileyebilir. Yönlendirmeler spam'e
+karşı ayrıca süzülmez.
 
 ## Relay (dış SMTP sunucusu)
 
