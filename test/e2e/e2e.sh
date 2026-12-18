@@ -60,7 +60,26 @@ t() { "${DC[@]}" exec -T tester "$@"; }
 sw() {
 	SW_RC=0
 	SW_OUT="$(t swaks --timeout 30 "$@" 2>&1)" || SW_RC=$?
-	SW_OUT="${SW_OUT//$'\r'/}"
+	SW_OUT="$(redact_auth <<<"${SW_OUT//$'\r'/}")"
+}
+
+# redact_auth hides SASL exchanges (base64 credentials) in swaks transcripts:
+# client lines from "AUTH <mech>" up to the final non-334 reply are masked.
+redact_auth() {
+	awk '
+		!a && /^ *[-~]> AUTH / { print $1 " AUTH " $3 (NF > 3 ? " [redacted]" : ""); a = 1; next }
+		a && /^ *[-~]> / { print $1 " [redacted]"; next }
+		a && /^<[-~*]* +[0-9][0-9][0-9]/ && $2 != "334" { a = 0 }
+		{ print }'
+}
+
+# reply_after REGEX: the first server reply line after the last client line
+# matching REGEX (e.g. "RCPT TO:" or the end-of-data dot).
+reply_after() {
+	awk -v re="$1" '
+		/^ *[-~]> / { if ($0 ~ "^ *[-~]> " re) { want = 1; got = "" } else if (want && got != "") want = 0; next }
+		want && /^<[-~*]* +[0-9][0-9][0-9]/ && got == "" { got = $0 }
+		END { sub(/^<[-~*]* +/, "", got); print got }' <<<"$SW_OUT"
 }
 
 # Panel HTTP helpers (cookie jar lives inside the tester container).
@@ -134,6 +153,19 @@ wait_port() { # host port seconds
 }
 
 # ---------------------------------------------------------------------------
+step "0. preflight"
+# The overlay uses the !reset YAML tag (Compose 2.24+).
+cv="$(docker compose version --short 2>/dev/null || true)"
+cv="${cv#v}"
+IFS=. read -r cv_major cv_minor _ <<<"$cv"
+[[ "$cv_major" =~ ^[0-9]+$ && "${cv_minor:-}" =~ ^[0-9]+$ ]] ||
+	fail "cannot parse docker compose version '$cv'"
+if [ "$cv_major" -lt 2 ] || { [ "$cv_major" -eq 2 ] && [ "$cv_minor" -lt 24 ]; }; then
+	fail "docker compose $cv is too old; 2.24 or later is required"
+fi
+pass "docker compose $cv"
+
+# ---------------------------------------------------------------------------
 step "1. stack up, admin, domains and mailboxes"
 "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
 # Builds need registry access (base images, dockerfile frontend); retry so a
@@ -196,11 +228,14 @@ pass "$(grep -oE '(554|454) [0-9.]+ [^ ]+ Relay access denied' <<<"$SW_OUT" | he
 
 # ---------------------------------------------------------------------------
 step "5. submission on 587 without AUTH is refused"
-sw --server postfix:587 --tls --from ali@ornek.test --to veli@ornek.test --header "Subject: noauth-$RUN_ID"
-[ "$SW_RC" -ne 0 ] && grep -qE '^<(\*\*|~\*) +5[0-9][0-9] ' <<<"$SW_OUT" &&
-	! grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" ||
-	fail "expected 5xx rejection without AUTH" "$SW_OUT"
-pass "$(grep -oE '^<(\*\*|~\*) +5[0-9][0-9] .*' <<<"$SW_OUT" | head -n1 | sed -E 's/^<(\*\*|~\*) *//')"
+# The sender is not in smtpd_sender_login_maps, so reject_sender_login_mismatch
+# cannot be what rejects it: only the AUTH requirement can.
+sw --server postfix:587 --tls --from x@disari.test --to veli@ornek.test --header "Subject: noauth-$RUN_ID"
+r5="$(reply_after "RCPT TO:")"
+[ "$SW_RC" -ne 0 ] && ! grep -qE '^<[-~] +250 .*queued' <<<"$SW_OUT" &&
+	grep -qE '^(554 5\.7\.1 .*Client host rejected: Access denied|530 )' <<<"$r5" ||
+	fail "expected RCPT reply 554 Client host rejected: Access denied (or 530)" "$SW_OUT"
+pass "RCPT -> $r5"
 
 # ---------------------------------------------------------------------------
 step "6a. fake envelope sender (ali as veli@ornek.test) rejected"
@@ -222,6 +257,16 @@ grep -qE "$(dkim_d_re diger.test)" <<<"$hdrs" || fail "ayse's mail not signed d=
 pass "signed d=diger.test"
 
 step "6c. cross-tenant header From (ali as ceo@diger.test) not signed for diger.test"
+# Control in the same step: ali's own From is signed d=ornek.test, so his
+# session can sign. (Rspamd signs with the header-From domain only; with a
+# foreign From it signs nothing, so the spoof itself carries no d=ornek.test.)
+SUBJ6C0="e2e-step6c-ctl-$RUN_ID"
+sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
+	--from ali@ornek.test --to ayse@diger.test --header "Subject: $SUBJ6C0" --body "6c control"
+[ "$SW_RC" -eq 0 ] || fail "ali control submission failed" "$SW_OUT"
+wait_mail ayse@diger.test "$AYSE_PW" "$SUBJ6C0" 30
+hdrs="$(imap_fetch ayse@diger.test "$AYSE_PW" "$MAIL_UID" | headers_unfolded)"
+grep -qE "$(dkim_d_re ornek.test)" <<<"$hdrs" || fail "ali's own mail not signed d=ornek.test" "$hdrs"
 SUBJ6C="e2e-step6c-$RUN_ID"
 sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_PW" \
 	--from ali@ornek.test --to ayse@diger.test \
@@ -230,18 +275,25 @@ sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_P
 wait_mail ayse@diger.test "$AYSE_PW" "$SUBJ6C" 30
 hdrs="$(imap_fetch ayse@diger.test "$AYSE_PW" "$MAIL_UID" | headers_unfolded)"
 grep -q '^From: ceo@diger.test' <<<"$hdrs" || fail "delivered message lost its header From" "$hdrs"
+# rspamd adds this header to authenticated mail (milter_headers.conf).
+grep -qE '^Authentication-Results: ORIGINATING;.*smtp\.auth=ali@ornek\.test' <<<"$hdrs" ||
+	fail "spoofed message was not scanned by rspamd" "$hdrs"
 if grep -qE "$(dkim_d_re diger.test)" <<<"$hdrs"; then
 	fail "cross-tenant mail was DKIM-signed d=diger.test" "$hdrs"
 fi
-pass "delivered, no DKIM-Signature d=diger.test"
+if grep -qE '^ARC-(Seal|Message-Signature):.*[;[:space:]]d=diger\.test([;[:space:]]|$)' <<<"$hdrs"; then
+	fail "cross-tenant mail was ARC-sealed d=diger.test" "$hdrs"
+fi
+pass "control signed d=ornek.test; spoof scanned, delivered, no DKIM/ARC d=diger.test"
 
 # ---------------------------------------------------------------------------
 step "7. GTUBE on 25 is rejected"
 sw --server postfix:25 --from x@disari.test --to veli@ornek.test \
 	--header "Subject: gtube-$RUN_ID" --body "$GTUBE"
-[ "$SW_RC" -ne 0 ] && grep -qE '^<(\*\*|~\*) +554 ' <<<"$SW_OUT" ||
-	fail "expected 554 for GTUBE" "$SW_OUT"
-pass "$(grep -oE '^<(\*\*|~\*) +554 .*' <<<"$SW_OUT" | head -n1 | sed -E 's/^<(\*\*|~\*) *//')"
+r7="$(reply_after '[.]$')"
+[ "$SW_RC" -ne 0 ] && grep -qE '^554 5\.7\.1 Gtube pattern' <<<"$r7" ||
+	fail "expected '554 5.7.1 Gtube pattern' in reply to end of DATA" "$SW_OUT"
+pass "end of DATA -> $r7"
 
 # ---------------------------------------------------------------------------
 step "8. mixed-case recipient VELI@Ornek.TEST lands in veli's INBOX"
