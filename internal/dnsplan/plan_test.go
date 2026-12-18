@@ -283,7 +283,6 @@ func TestOtherMXConflict(t *testing.T) {
 		{"exact", []cloudflare.Record{mxRec("m", "ornek.com", 10, "mail.host.com.")}, Keep, "dns.reason.ok", 0},
 		{"priority only", []cloudflare.Record{mxRec("m", "ornek.com", 20, "mail.host.com")}, Update, "dns.reason.mx_priority", 0},
 		{"only others", []cloudflare.Record{mxRec("m", "ornek.com", 1, "aspmx.l.google.com")}, Conflict, "dns.reason.other_mx", 0},
-		{"ours plus others", []cloudflare.Record{mxRec("m", "ornek.com", 10, "mail.host.com"), mxRec("g", "ornek.com", 5, "aspmx.l.google.com"), mxRec("h", "ornek.com", 10, "alt1.google.com")}, Conflict, "dns.reason.other_mx", 2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,6 +291,15 @@ func TestOtherMXConflict(t *testing.T) {
 				t.Fatalf("got %v %s %+v others=%d", a.Kind, a.Reason, a.Existing, len(a.Others))
 			}
 		})
+	}
+	// Ours plus others: Existing is the first foreign MX, ours goes last in Others.
+	ex := []cloudflare.Record{mxRec("m", "ornek.com", 10, "mail.host.com"), mxRec("g", "ornek.com", 5, "aspmx.l.google.com"), mxRec("h", "ornek.com", 10, "alt1.google.com")}
+	a := Plan(want, ex)[0]
+	if a.Kind != Conflict || a.Reason != "dns.reason.other_mx" || a.Existing == nil || a.Existing.ID != "g" {
+		t.Fatalf("ours+others: %v %s %+v", a.Kind, a.Reason, a.Existing)
+	}
+	if len(a.Others) != 2 || a.Others[0].ID != "h" || a.Others[1].ID != "m" {
+		t.Fatalf("others %+v", a.Others)
 	}
 }
 
@@ -461,5 +469,87 @@ func TestPlanHashStable(t *testing.T) {
 func TestActionKindNames(t *testing.T) {
 	if kinds(nil) != nil || Create.String() != "create" || Conflict.String() != "conflict" {
 		t.Fatal("kind names")
+	}
+}
+
+func TestDKIMForeignTXT(t *testing.T) {
+	want := DomainRecords(testParams)[2:3]
+	name := "mb1._domainkey.ornek.com"
+	pub := testParams.DKIMPublicB64
+	tests := []struct {
+		name   string
+		ex     []cloudflare.Record
+		kind   ActionKind
+		reason string
+		exID   string
+	}{
+		{"unrelated TXT only", []cloudflare.Record{rec("x", "TXT", name, "some-verification=abc")}, Conflict, "dns.reason.foreign_txt", "x"},
+		{"dkim plus unrelated", []cloudflare.Record{rec("x", "TXT", name, "hello"), rec("d", "TXT", name, "v=DKIM1; k=rsa; p="+pub)}, Conflict, "dns.reason.multiple_txt", "d"},
+		{"two dkim", []cloudflare.Record{rec("d1", "TXT", name, "v=DKIM1; p=A"), rec("d2", "TXT", name, "v=DKIM1; p=B")}, Conflict, "dns.reason.multiple_dkim", "d1"},
+		{"one dkim other key", []cloudflare.Record{rec("d", "TXT", name, "v=DKIM1; k=rsa; p=OLD")}, Update, "dns.reason.dkim_changed", "d"},
+		{"dkim without v tag", []cloudflare.Record{rec("d", "TXT", name, "k=rsa; p=OLD")}, Update, "dns.reason.dkim_changed", "d"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := Plan(want, tc.ex)[0]
+			if a.Kind != tc.kind || a.Reason != tc.reason || a.Existing == nil || a.Existing.ID != tc.exID {
+				t.Fatalf("got %v %s %+v", a.Kind, a.Reason, a.Existing)
+			}
+		})
+	}
+}
+
+func TestSPFEdgeCases(t *testing.T) {
+	tests := []struct {
+		name, existing, include string
+		kind                    ActionKind
+		suggested               string
+	}{
+		{"uppercase tag", "V=SPF1 include:x.com ~all", "", Conflict, "v=spf1 mx include:x.com ~all"},
+		{"tab after tag", "v=spf1\tmx\t-all", "", Keep, ""},
+		{"plus all", "v=spf1 include:x.com +all", "", Conflict, "v=spf1 mx include:x.com +all"},
+		{"no all", "v=spf1 include:x.com", "", Conflict, "v=spf1 mx include:x.com"},
+		{"mx after all", "v=spf1 include:x.com ~all mx", "", Conflict, "v=spf1 mx include:x.com ~all mx"},
+		{"include after all", "v=spf1 mx ~all include:relay.example.net", "relay.example.net", Conflict, "v=spf1 mx include:relay.example.net ~all include:relay.example.net"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			acts := Plan(spfWant(tc.include), []cloudflare.Record{rec("s", "TXT", "ornek.com", tc.existing)})
+			a := acts[0]
+			if a.Kind != tc.kind || a.Suggested != tc.suggested || a.Existing == nil || a.Existing.ID != "s" {
+				t.Fatalf("got %v %q %s", a.Kind, a.Suggested, a.Reason)
+			}
+		})
+	}
+}
+
+func TestTwoDMARCRecords(t *testing.T) {
+	want := DomainRecords(testParams)[3:4]
+	ex := []cloudflare.Record{
+		rec("d1", "TXT", "_dmarc.ornek.com", "v=DMARC1; p=quarantine; rua=mailto:postmaster@ornek.com"),
+		rec("d2", "TXT", "_dmarc.ornek.com", "v=DMARC1;p=none"),
+	}
+	a := Plan(want, ex)[0]
+	if a.Kind != Conflict || a.Reason != "dns.reason.multiple_dmarc" || a.Existing.ID != "d1" || len(a.Others) != 1 {
+		t.Fatalf("got %v %s %+v", a.Kind, a.Reason, a.Others)
+	}
+}
+
+func TestApexCNAMEBlocksMXAndSPF(t *testing.T) {
+	want := DomainRecords(testParams)[0:2]
+	ex := []cloudflare.Record{rec("c", "CNAME", "ornek.com", "something.pages.dev")}
+	for i, a := range Plan(want, ex) {
+		if a.Kind != Conflict || a.Reason != "dns.reason.cname_conflict" || a.Existing.ID != "c" {
+			t.Errorf("%d: %v %s", i, a.Kind, a.Reason)
+		}
+	}
+}
+
+func TestLowercaseWantType(t *testing.T) {
+	want := []Want{{Type: "a", Name: "mail.host.com", Content: "192.0.2.1"}, {Type: "a", Name: "mail.host.com", Content: "192.0.2.2"}}
+	ex := []cloudflare.Record{rec("a1", "A", "mail.host.com", "192.0.2.1")}
+	acts := Plan(want, ex)
+	if acts[0].Kind != Keep || acts[1].Kind != Create {
+		t.Fatalf("got %v %v (%s)", acts[0].Kind, acts[1].Kind, acts[1].Reason)
 	}
 }

@@ -91,6 +91,8 @@ const (
 	reasonSPFMerge      = "dns.reason.spf_merge"
 	reasonMultipleSPF   = "dns.reason.multiple_spf"
 	reasonMultipleTXT   = "dns.reason.multiple_txt"
+	reasonMultipleDKIM  = "dns.reason.multiple_dkim"
+	reasonForeignTXT    = "dns.reason.foreign_txt"
 	reasonDMARCDiffers  = "dns.reason.dmarc_differs"
 	reasonMultipleDMARC = "dns.reason.multiple_dmarc"
 	reasonCNAMEConflict = "dns.reason.cname_conflict"
@@ -151,8 +153,8 @@ func Plan(want []Want, existing []cloudflare.Record) []Action {
 	// count as conflicts with each other.
 	wantedAddr := map[string]map[string]bool{}
 	for _, w := range want {
-		if w.Type == "A" || w.Type == "AAAA" {
-			k := w.Type + " " + normName(w.Name)
+		if typ := strings.ToUpper(w.Type); typ == "A" || typ == "AAAA" {
+			k := typ + " " + normName(w.Name)
 			if wantedAddr[k] == nil {
 				wantedAddr[k] = map[string]bool{}
 			}
@@ -282,7 +284,16 @@ func planMX(w Want, mx []cloudflare.Record) Action {
 		}
 		return with(Update, w, reasonMXPriority, mx[0])
 	}
-	return conflict(w, reasonOtherMX, mx)
+	// Show a foreign MX first; ours (if present) goes after the others.
+	var foreign, ours []cloudflare.Record
+	for _, r := range mx {
+		if normName(r.Content) == normName(w.Content) {
+			ours = append(ours, r)
+		} else {
+			foreign = append(foreign, r)
+		}
+	}
+	return conflict(w, reasonOtherMX, append(foreign, ours...))
 }
 
 // srvData returns the SRV data of r, from Data or parsed from Content
@@ -374,19 +385,37 @@ func fallbackUnquote(s string) string {
 	return s
 }
 
+// hasTag reports whether the TXT content starts with the version tag (e.g.
+// v=spf1), followed by end, any whitespace or ';'.
 func hasTag(content, tag string) bool {
-	c := strings.ToLower(normTXT(content))
-	return c == tag || strings.HasPrefix(c, tag+" ") || strings.HasPrefix(c, tag+";")
+	f := strings.Fields(strings.ToLower(normTXT(content)))
+	return len(f) > 0 && (f[0] == tag || strings.HasPrefix(f[0], tag+";"))
+}
+
+// isDKIM reports whether a TXT looks like a DKIM key record: v=DKIM1 as the
+// first tag, or a p= tag (v= is optional in DKIM).
+func isDKIM(content string) bool {
+	tags := strings.Split(normTXT(content), ";")
+	first := strings.ToLower(strings.Join(strings.Fields(tags[0]), ""))
+	if first == "v=dkim1" {
+		return true
+	}
+	for _, t := range tags {
+		if k, _, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == "p" {
+			return true
+		}
+	}
+	return false
 }
 
 func planTXT(w Want, txt []cloudflare.Record) Action {
 	switch {
 	case hasTag(w.Content, "v=spf1"):
 		return planSPF(w, txt)
-	case hasTag(w.Content, "v=dkim1"):
-		return planDKIM(w, txt)
-	case hasTag(w.Content, "v=dmarc1"):
+	case hasTag(w.Content, "v=dmarc1"): // before DKIM: DMARC also has a p= tag
 		return planDMARC(w, txt)
+	case isDKIM(w.Content):
+		return planDKIM(w, txt)
 	}
 	for _, r := range txt {
 		if normTXT(r.Content) == w.Content {
@@ -428,6 +457,14 @@ func planSPF(w Want, txt []cloudflare.Record) Action {
 	}
 	ex := spf[0]
 	have := spfTerms(ex.Content)
+	// Evaluators stop at the first all term; later terms never authorize us.
+	eff := have
+	for i, t := range have {
+		if strings.EqualFold(strings.TrimLeft(t, "+-~?"), "all") {
+			eff = have[:i+1]
+			break
+		}
+	}
 	if strings.EqualFold(strings.Join(have, " "), strings.Join(spfTerms(w.Content), " ")) {
 		return with(Keep, w, reasonOK, ex)
 	}
@@ -439,7 +476,7 @@ func planSPF(w Want, txt []cloudflare.Record) Action {
 		}
 	}
 	mxAt := -1
-	for i, t := range have {
+	for i, t := range eff {
 		if authorizesMX(t) {
 			mxAt = i
 			break
@@ -447,7 +484,7 @@ func planSPF(w Want, txt []cloudflare.Record) Action {
 	}
 	var missing []string
 	for _, inc := range includes {
-		if !hasInclude(have, inc[len("include:"):]) {
+		if !hasInclude(eff, inc[len("include:"):]) {
 			missing = append(missing, inc)
 		}
 	}
@@ -494,17 +531,31 @@ func dkimKey(content string) string {
 }
 
 func planDKIM(w Want, txt []cloudflare.Record) Action {
-	switch len(txt) {
-	case 0:
-		return Action{Kind: Create, Want: w, Reason: reasonMissing}
-	case 1:
-		if k := dkimKey(txt[0].Content); k != "" && k == dkimKey(w.Content) {
-			return with(Keep, w, reasonOK, txt[0])
+	var dkim, foreign []cloudflare.Record
+	for _, r := range txt {
+		if isDKIM(r.Content) {
+			dkim = append(dkim, r)
+		} else {
+			foreign = append(foreign, r)
 		}
-		// The selector name is ours: replace the stale key.
-		return with(Update, w, reasonDKIMChanged, txt[0])
 	}
-	return conflict(w, reasonMultipleTXT, txt)
+	switch {
+	case len(dkim) == 0 && len(foreign) == 0:
+		return Action{Kind: Create, Want: w, Reason: reasonMissing}
+	case len(dkim) == 0:
+		// A non-DKIM TXT at our selector name is suspicious: never overwrite
+		// it and never create alongside it.
+		return conflict(w, reasonForeignTXT, foreign)
+	case len(dkim) > 1:
+		return conflict(w, reasonMultipleDKIM, append(dkim, foreign...))
+	case len(foreign) > 0:
+		return conflict(w, reasonMultipleTXT, append(dkim, foreign...))
+	}
+	if k := dkimKey(dkim[0].Content); k != "" && k == dkimKey(w.Content) {
+		return with(Keep, w, reasonOK, dkim[0])
+	}
+	// Selectors (mb<date>...) are our namespace: replace the stale key.
+	return with(Update, w, reasonDKIMChanged, dkim[0])
 }
 
 // normDMARC normalizes tag spacing and case for comparison.
