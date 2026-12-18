@@ -44,13 +44,9 @@ func principal(r *http.Request) authz.Principal {
 // scopedDomain resolves {id} as a domain the principal may manage. The scope
 // check runs before the lookup. On false the response has been written.
 func (s *Server) scopedDomain(w http.ResponseWriter, r *http.Request) (store.Domain, bool) {
-	id, ok := pathID(r)
-	if !ok || !principal(r).CanManageDomain(id) {
-		s.notFound(w, r)
-		return store.Domain{}, false
-	}
-	d, err := s.store.GetDomain(id)
-	if errors.Is(err, store.ErrNotFound) {
+	id, _ := pathID(r)
+	d, err := s.svcDomain(principal(r), id)
+	if isNotFound(err) {
 		s.notFound(w, r)
 		return store.Domain{}, false
 	}
@@ -64,13 +60,9 @@ func (s *Server) scopedDomain(w http.ResponseWriter, r *http.Request) (store.Dom
 // scopedMailbox resolves {id} as a mailbox in a domain the principal may
 // manage. Only the read needed to find its domain happens before the check.
 func (s *Server) scopedMailbox(w http.ResponseWriter, r *http.Request) (store.Mailbox, bool) {
-	id, ok := pathID(r)
-	if !ok {
-		s.notFound(w, r)
-		return store.Mailbox{}, false
-	}
-	m, err := s.store.GetMailbox(id)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !principal(r).CanManageDomain(m.DomainID)) {
+	id, _ := pathID(r)
+	m, err := s.svcMailbox(principal(r), id)
+	if isNotFound(err) {
 		s.notFound(w, r)
 		return store.Mailbox{}, false
 	}

@@ -42,3 +42,7 @@ table.dns legend { font-size: .9em; color: var(--muted); padding: 0; }
 .badge-fail { background: #fbe9ea; color: var(--err); }
 .badge-none { background: #eef0f2; color: var(--muted); }
 .check-summary { display: flex; align-items: center; gap: .75rem; }
+.qr { width: 240px; max-width: 100%; margin: 0.5rem 0; }
+.qr svg { display: block; width: 100%; height: auto; }
+.notice { border: 1px solid #c8d3e0; background: #f4f7fb; padding: 0.5rem 1rem; margin: 1rem 0; }
+.recovery-codes { columns: 2; list-style: none; padding: 0; font-size: 1.1em; }

@@ -621,4 +621,24 @@ panel_page /resources
 [ "$PAGE_STATUS" = 200 ] && grep -q 'ornek.test' <<<"$PAGE" || fail "GET /resources" "$PAGE"
 pass "yeni@ornek.test removed from /var/vmail, present in .trash ($(grep -E 'ornek\.test-yeni$' <<<"$trash" | head -n1)); /queue and /resources open"
 
+# ---------------------------------------------------------------------------
+step "18. API key from the panel; bearer-only JSON API"
+panel_page /account/apikeys "csrf=$SESSION_CSRF" "label=e2e"
+[ "$PAGE_STATUS" = 200 ] || fail "create API key: HTTP $PAGE_STATUS" "$PAGE"
+API_KEY="$(sed -n 's/.*id="new-api-key">\(mb_[0-9a-f]\{32\}\)<.*/\1/p' <<<"$PAGE" | head -n1)"
+[ -n "$API_KEY" ] || fail "new API key not shown" "$PAGE"
+api_out="$(t curl -sk --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $API_KEY" https://panel/api/v1/domains)" ||
+	fail "GET /api/v1/domains: curl failed"
+[ "${api_out##*$'\n'}" = 200 ] || fail "GET /api/v1/domains with key: HTTP ${api_out##*$'\n'}" "$api_out"
+t jq -e 'type == "array" and any(.[]; .name == "ornek.test")' <<<"${api_out%$'\n'*}" >/dev/null ||
+	fail "/api/v1/domains JSON lacks ornek.test" "$api_out"
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://panel/api/v1/domains)"
+[ "$code" = 401 ] || fail "GET /api/v1/domains without key: HTTP $code"
+# The panel session cookie alone does not open the API.
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -b /tmp/cj https://panel/api/v1/domains)"
+[ "$code" = 401 ] || fail "GET /api/v1/domains with session cookie only: HTTP $code"
+panel_page /account
+if grep -q "$API_KEY" <<<"$PAGE"; then fail "API key shown again on /account"; fi
+pass "key ${API_KEY:0:7}…: 200 JSON with ornek.test; no key 401; cookie only 401; not shown again"
+
 echo "ALL PASSED"

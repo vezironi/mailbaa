@@ -21,6 +21,7 @@ type settingsPage struct {
 	Warn       string     // i18n key
 	Check      *checkView // last server DNS check, nil when never checked
 	Error      string
+	Require2FA bool // the require_2fa setting
 }
 
 // parseIPv4 accepts a dotted IPv4 address only ("" is allowed).
@@ -118,6 +119,10 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 		return
 	}
 	page.Hostname = host
+	if page.Require2FA, err = s.require2FA(); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	if !keepForm {
 		if page.IPv4, page.IPv6, err = s.publicIPs(); err != nil {
 			s.serverError(w, r, err)

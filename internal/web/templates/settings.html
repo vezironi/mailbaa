@@ -21,6 +21,16 @@
 </section>
 
 <section>
+  <h2>{{t .Lang "settings.security"}}</h2>
+  <form method="post" action="/settings/2fa" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label><input type="checkbox" name="require_2fa" value="1"{{if $p.Require2FA}} checked{{end}}> {{t .Lang "settings.require_2fa"}}</label>
+    <p class="muted">{{t .Lang "settings.require_2fa_hint"}}</p>
+    <button type="submit">{{t .Lang "common.save"}}</button>
+  </form>
+</section>
+
+<section>
   <h2>{{t .Lang "settings.dns_title"}}</h2>
   <p class="muted">{{t .Lang "settings.dns_intro"}}</p>
   {{if $p.Manual}}

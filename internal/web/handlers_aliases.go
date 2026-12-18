@@ -19,7 +19,7 @@ func (s *Server) handleAliasCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	local := strings.TrimSpace(r.PostFormValue("local_part"))
 	targets := r.PostFormValue("targets")
-	_, err := s.store.CreateAlias(d.ID, local+"@"+d.Name, splitTargets(targets))
+	_, err := s.svcCreateAlias(principal(r), d.ID, local, splitTargets(targets))
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
 		return
@@ -40,24 +40,13 @@ func (s *Server) handleAliasCreate(w http.ResponseWriter, r *http.Request) {
 // POST /aliases/{id}/delete — the alias's domain is resolved and checked
 // before anything is deleted.
 func (s *Server) handleAliasDelete(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		s.notFound(w, r)
-		return
-	}
-	a, err := s.store.GetAlias(id)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !principal(r).CanManageDomain(a.DomainID)) {
+	id, _ := pathID(r)
+	a, err := s.svcDeleteAlias(principal(r), id)
+	if isNotFound(err) {
 		s.notFound(w, r)
 		return
 	}
 	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if err := s.store.DeleteAlias(a.ID); errors.Is(err, store.ErrNotFound) {
-		s.notFound(w, r)
-		return
-	} else if err != nil {
 		s.serverError(w, r, err)
 		return
 	}

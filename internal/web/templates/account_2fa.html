@@ -1,0 +1,64 @@
+{{define "title"}}{{t .Lang "twofa.title"}}{{end}}
+{{define "content"}}
+{{$p := .Data}}
+<p><a href="/account">{{t .Lang "account.back"}}</a></p>
+<h1>{{t .Lang "twofa.title"}}</h1>
+{{with $p.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{if and $p.Required (not $p.Enabled)}}<p class="warn" role="status">{{t .Lang "twofa.required"}}</p>{{end}}
+
+{{if $p.NewCodes}}
+<section role="status" class="notice">
+  <h2>{{t .Lang "twofa.recovery_title"}}</h2>
+  <p>{{t .Lang "twofa.recovery_once"}}</p>
+  <ul class="recovery-codes">
+    {{range $p.NewCodes}}<li><code>{{.}}</code></li>{{end}}
+  </ul>
+</section>
+{{end}}
+
+{{if $p.Enabled}}
+<p><span class="badge badge-ok">{{t .Lang "twofa.on"}}</span> {{t .Lang "twofa.recovery_left" $p.RecoveryLeft}}</p>
+
+<section>
+  <h2>{{t .Lang "twofa.regenerate_title"}}</h2>
+  <form method="post" action="/account/2fa/recovery" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="regen_code">{{t .Lang "twofa.current_code"}}</label>
+    <input id="regen_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
+    <button type="submit">{{t .Lang "twofa.regenerate"}}</button>
+  </form>
+</section>
+
+<section>
+  <h2>{{t .Lang "twofa.disable_title"}}</h2>
+  <form method="post" action="/account/2fa/disable" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="dis_password">{{t .Lang "account.old_password"}}</label>
+    <input id="dis_password" name="password" type="password" autocomplete="current-password" required>
+    <label for="dis_code">{{t .Lang "twofa.current_code_or_recovery"}}</label>
+    <input id="dis_code" name="code" autocomplete="one-time-code" maxlength="16" required>
+    <button type="submit" class="danger">{{t .Lang "twofa.disable"}}</button>
+  </form>
+</section>
+{{else}}
+<section>
+  <h2>{{t .Lang "twofa.setup_title"}}</h2>
+  <ol>
+    <li>{{t .Lang "twofa.setup_step1"}}</li>
+    <li>{{t .Lang "twofa.setup_step2"}}</li>
+  </ol>
+  <div class="qr" aria-label="{{t .Lang "twofa.qr_label"}}">{{$p.QR}}</div>
+  <p>{{t .Lang "twofa.secret"}}: <code id="totp-secret">{{$p.Secret}}</code></p>
+  <details>
+    <summary>{{t .Lang "twofa.uri"}}</summary>
+    <p><code class="wrap">{{$p.URI}}</code></p>
+  </details>
+  <form method="post" action="/account/2fa/enable" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="code">{{t .Lang "twofa.confirm_code"}}</label>
+    <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus>
+    <button type="submit">{{t .Lang "twofa.enable"}}</button>
+  </form>
+</section>
+{{end}}
+{{end}}

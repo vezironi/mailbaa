@@ -230,20 +230,58 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	// Never reuse a pre-existing session (fixation): drop it and issue a new one.
-	if old, err := r.Cookie(sessionCookie); err == nil && old.Value != "" {
-		if err := s.deleteSession(hashToken(old.Value)); err != nil {
+	if a.TOTPEnabled {
+		// Password only opens the second step (handlers_2fa.go).
+		if old, err := r.Cookie(twoFACookie); err == nil && old.Value != "" {
+			if err := s.deletePending2FA(hashToken(old.Value)); err != nil {
+				s.serverError(w, r, err)
+				return
+			}
+		}
+		if !s.dropOldSession(w, r) {
+			return
+		}
+		tok, err := s.createPending2FA(a.ID)
+		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}
+		s.setCookie(w, twoFACookie, tok, "/login", int(twoFATTL.Seconds()))
+		http.Redirect(w, r, "/login/2fa", http.StatusSeeOther)
+		return
 	}
-	tok, err := s.createSession(a.ID)
+	s.startSession(w, r, a.ID)
+}
+
+// dropOldSession deletes the session named by the request's cookie, if
+// any, so a login never reuses a pre-existing session (fixation). On false
+// a 500 has been written.
+func (s *Server) dropOldSession(w http.ResponseWriter, r *http.Request) bool {
+	if old, err := r.Cookie(sessionCookie); err == nil && old.Value != "" {
+		if err := s.deleteSession(hashToken(old.Value)); err != nil {
+			s.serverError(w, r, err)
+			return false
+		}
+	}
+	return true
+}
+
+// startSession issues a new session for a fully authenticated admin and
+// redirects to the app.
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, adminID int64) {
+	if !s.dropOldSession(w, r) {
+		return
+	}
+	tok, err := s.createSession(adminID)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	s.setCookie(w, sessionCookie, tok, "/", int(sessionTTL.Seconds()))
 	s.setCookie(w, loginCSRFCookie, "", "/login", -1)
+	if c, err := r.Cookie(twoFACookie); err == nil && c.Value != "" {
+		s.setCookie(w, twoFACookie, "", "/login", -1)
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

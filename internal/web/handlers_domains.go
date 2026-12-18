@@ -122,7 +122,7 @@ func applyDomainForm(d *store.Domain, form url.Values, limits bool) error {
 // GET / — the domains the principal may manage.
 func (s *Server) handleDomains(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	domains, err := s.store.ListDomains(p.DomainScope())
+	domains, err := s.svcListDomains(p)
 	if err != nil {
 		s.serverError(w, r, err)
 		return

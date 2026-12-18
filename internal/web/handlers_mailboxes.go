@@ -22,7 +22,7 @@ func (s *Server) handleMailboxCreate(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	quota, err := parseMiB(f.Get("quota"))
 	if err == nil {
-		_, err = s.store.CreateMailbox(d.ID, f.Get("local_part"), f.Get("password"), f.Get("display_name"), quota)
+		_, err = s.svcCreateMailbox(principal(r), d.ID, f.Get("local_part"), f.Get("password"), f.Get("display_name"), quota)
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
@@ -174,17 +174,9 @@ func (s *Server) handleMailboxForwarding(w http.ResponseWriter, r *http.Request)
 // agent moves the Maildir to its trash (purged after 7 days). When that
 // fails the deletion stays and the page shows a warning.
 func (s *Server) handleMailboxDelete(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.scopedMailbox(w, r)
-	if !ok {
-		return
-	}
-	d, err := s.store.GetDomain(m.DomainID)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	err = s.store.DeleteMailbox(m.ID)
-	if errors.Is(err, store.ErrNotFound) {
+	id, _ := pathID(r)
+	m, maildirErr, err := s.svcDeleteMailbox(r.Context(), principal(r), id)
+	if isNotFound(err) {
 		s.notFound(w, r)
 		return
 	}
@@ -193,16 +185,8 @@ func (s *Server) handleMailboxDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	to := domainURL(m.DomainID)
-	if a := s.cfg.Agents.Dovecot; a == nil {
+	if maildirErr != nil {
 		to += "?warn=maildir"
-	} else {
-		ctx, cancel := agentCtx(r)
-		_, aerr := a.DeleteMaildir(ctx, d.Name, m.LocalPart)
-		cancel()
-		if aerr = ignoreMissing(aerr); aerr != nil {
-			agentErrKey("maildir delete", aerr)
-			to += "?warn=maildir"
-		}
 	}
 	redirect(w, r, to)
 }

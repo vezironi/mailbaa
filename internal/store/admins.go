@@ -18,6 +18,8 @@ type Admin struct {
 	Role      string
 	Active    bool
 	DomainIDs []int64
+	// TOTPEnabled is true once the admin confirmed two-factor setup.
+	TOTPEnabled bool
 }
 
 // Principal converts the admin into an authorization principal.
@@ -35,15 +37,16 @@ func normUsername(u string) (string, error) {
 
 func validRole(r string) bool { return r == authz.RoleSuper || r == authz.RoleDomain }
 
-const adminCols = `id, username, role, active`
+const adminCols = `id, username, role, active, totp_enabled`
 
 func scanAdmin(r scanner) (Admin, error) {
 	var a Admin
-	var active int
-	if err := r.Scan(&a.ID, &a.Username, &a.Role, &active); err != nil {
+	var active, totp int
+	if err := r.Scan(&a.ID, &a.Username, &a.Role, &active, &totp); err != nil {
 		return Admin{}, err
 	}
 	a.Active = active != 0
+	a.TOTPEnabled = totp != 0
 	return a, nil
 }
 

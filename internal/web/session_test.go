@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"database/sql"
 	"io"
 	"net/http"
@@ -70,7 +71,8 @@ func newEnvWith(t *testing.T, mod func(*Config)) *env {
 	clk := &testClock{t: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
 	dkimDir := t.TempDir()
 	// No real DNS or network: every lookup is NXDOMAIN, every dial fails.
-	cfg := Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now, Resolver: &fakeDNS{}, Dialer: noDial{}}
+	cfg := Config{DB: d, PanelDB: p, DKIMDir: dkimDir, Now: clk.Now, Resolver: &fakeDNS{}, Dialer: noDial{},
+		SecretKey: bytes.Repeat([]byte{7}, 32)}
 	if mod != nil {
 		mod(&cfg)
 	}

@@ -123,6 +123,12 @@ func (s *Server) routes() {
 	}
 	s.root.HandleFunc("GET /login", s.handleLoginForm)
 	s.root.HandleFunc("POST /login", s.handleLogin)
+	// Second login step for admins with 2FA (handlers_2fa.go); the half
+	// session is not a session, so these are public routes.
+	s.root.HandleFunc("GET /login/2fa", s.handleLogin2FAForm)
+	s.root.HandleFunc("POST /login/2fa", s.handleLogin2FA)
+	// JSON API: bearer API keys only, no cookies, no CSRF (api.go).
+	s.root.Handle("/api/v1/", s.apiRoutes())
 	s.root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	// Client auto-configuration (handlers_autoconfig.go); the handler itself
 	// answers 405 for wrong methods.
@@ -130,7 +136,7 @@ func (s *Server) routes() {
 	for _, p := range autoconfigPaths {
 		s.root.Handle(p, ac)
 	}
-	s.root.Handle("/", s.withSession(s.requireCSRF(s.app)))
+	s.root.Handle("/", s.withSession(s.enforce2FA(s.requireCSRF(s.app))))
 
 	s.app.HandleFunc("POST /logout", s.handleLogout)
 
@@ -162,6 +168,18 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /admins/{id}", s.handleAdminUpdate)
 	s.app.HandleFunc("POST /admins/{id}/password", s.handleAdminPassword)
 	s.app.HandleFunc("POST /admins/{id}/delete", s.handleAdminDelete)
+	s.app.HandleFunc("POST /admins/{id}/2fa/reset", s.handleAdmin2FAReset)
+
+	// Own account: password, 2FA, API keys (handlers_apikeys.go,
+	// handlers_2fa.go).
+	s.app.HandleFunc("GET /account", s.handleAccount)
+	s.app.HandleFunc("POST /account/password", s.handleAccountPassword)
+	s.app.HandleFunc("GET /account/2fa", s.handleAccount2FA)
+	s.app.HandleFunc("POST /account/2fa/enable", s.handleAccount2FAEnable)
+	s.app.HandleFunc("POST /account/2fa/disable", s.handleAccount2FADisable)
+	s.app.HandleFunc("POST /account/2fa/recovery", s.handleAccount2FARecovery)
+	s.app.HandleFunc("POST /account/apikeys", s.handleAPIKeyCreate)
+	s.app.HandleFunc("POST /account/apikeys/{id}/delete", s.handleAPIKeyDelete)
 
 	// Cloudflare tokens and the DNS wizard (handlers_cftokens.go,
 	// handlers_dns.go, handlers_settings.go).
@@ -174,6 +192,7 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /domains/{id}/dns/check", s.handleDomainDNSCheck)
 	s.app.HandleFunc("GET /settings", s.handleSettings)
 	s.app.HandleFunc("POST /settings", s.handleSettingsSave)
+	s.app.HandleFunc("POST /settings/2fa", s.handleSettings2FA)
 	s.app.HandleFunc("POST /settings/dns/preview", s.handleServerDNSPreview)
 	s.app.HandleFunc("POST /settings/dns/apply", s.handleServerDNSApply)
 	s.app.HandleFunc("POST /settings/dns/check", s.handleServerDNSCheck)
