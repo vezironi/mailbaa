@@ -72,7 +72,7 @@ func TestDomainRecordsExact(t *testing.T) {
 		{Type: "CNAME", Name: "autodiscover.ornek.com", Content: "mail.host.com", Purpose: "dns.purpose.autodiscover"},
 		{Type: "SRV", Name: "_submissions._tcp.ornek.com", SRV: srv(465, "mail.host.com"), Purpose: "dns.purpose.srv_submissions"},
 		{Type: "SRV", Name: "_imaps._tcp.ornek.com", SRV: srv(993, "mail.host.com"), Purpose: "dns.purpose.srv_imaps"},
-		{Type: "SRV", Name: "_autodiscover._tcp.ornek.com", SRV: srv(443, "autodiscover.ornek.com"), Purpose: "dns.purpose.srv_autodiscover"},
+		{Type: "SRV", Name: "_autodiscover._tcp.ornek.com", SRV: srv(443, "mail.host.com"), Purpose: "dns.purpose.srv_autodiscover"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("DomainRecords mismatch:\n got %+v\nwant %+v", got, want)
@@ -413,7 +413,7 @@ func TestManualLines(t *testing.T) {
 		"autodiscover.ornek.com. CNAME mail.host.com.",
 		"_submissions._tcp.ornek.com. SRV 0 1 465 mail.host.com.",
 		"_imaps._tcp.ornek.com. SRV 0 1 993 mail.host.com.",
-		"_autodiscover._tcp.ornek.com. SRV 0 1 443 autodiscover.ornek.com.",
+		"_autodiscover._tcp.ornek.com. SRV 0 1 443 mail.host.com.",
 		"mail.host.com. A 192.0.2.1",
 	}
 	if !reflect.DeepEqual(got, exp) {

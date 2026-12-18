@@ -475,7 +475,7 @@ jq_ok "autoconfig/autodiscover CNAMEs" \
 	'([.[] | select(.type=="CNAME")] | map(.name + ">" + .content) | sort) == ["autoconfig.ornek.test>mail.ornek.test","autodiscover.ornek.test>mail.ornek.test"]'
 jq_ok "3 SRV records" \
 	'([.[] | select(.type=="SRV")] | map("\(.name) \(.data.priority) \(.data.weight) \(.data.port) \(.data.target)") | sort) ==
-	["_autodiscover._tcp.ornek.test 0 1 443 autodiscover.ornek.test","_imaps._tcp.ornek.test 0 1 993 mail.ornek.test","_submissions._tcp.ornek.test 0 1 465 mail.ornek.test"]'
+	["_autodiscover._tcp.ornek.test 0 1 443 mail.ornek.test","_imaps._tcp.ornek.test 0 1 993 mail.ornek.test","_submissions._tcp.ornek.test 0 1 465 mail.ornek.test"]'
 jq_ok "every A/AAAA/CNAME is proxied:false" \
 	'all(.[] | select(.type=="A" or .type=="AAAA" or .type=="CNAME"); .proxied==false)'
 jq_ok "exactly one SPF, merged in place" \

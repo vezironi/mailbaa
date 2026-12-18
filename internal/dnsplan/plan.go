@@ -137,7 +137,10 @@ func DomainRecords(p DomainParams) []Want {
 		{Type: "CNAME", Name: "autodiscover." + d, Content: h, Purpose: "dns.purpose.autodiscover"},
 		{Type: "SRV", Name: "_submissions._tcp." + d, SRV: srv(465, h), Purpose: "dns.purpose.srv_submissions"},
 		{Type: "SRV", Name: "_imaps._tcp." + d, SRV: srv(993, h), Purpose: "dns.purpose.srv_imaps"},
-		{Type: "SRV", Name: "_autodiscover._tcp." + d, SRV: srv(443, "autodiscover."+d), Purpose: "dns.purpose.srv_autodiscover"},
+		// Outlook follows the SRV target and checks the certificate against
+		// it: the hostname always has one, autodiscover.<d> only once ACME
+		// got its extra certificate.
+		{Type: "SRV", Name: "_autodiscover._tcp." + d, SRV: srv(443, h), Purpose: "dns.purpose.srv_autodiscover"},
 	}
 }
 
