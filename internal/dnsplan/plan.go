@@ -392,20 +392,41 @@ func hasTag(content, tag string) bool {
 	return len(f) > 0 && (f[0] == tag || strings.HasPrefix(f[0], tag+";"))
 }
 
-// isDKIM reports whether a TXT looks like a DKIM key record: v=DKIM1 as the
-// first tag, or a p= tag (v= is optional in DKIM).
+// isDKIM reports whether a TXT looks like a DKIM key record. A leading v=
+// tag decides on its own (only v=DKIM1 is DKIM). Without one (v= is optional
+// in DKIM), the record needs a p= tag that is non-empty base64, or a k= tag.
 func isDKIM(content string) bool {
 	tags := strings.Split(normTXT(content), ";")
-	first := strings.ToLower(strings.Join(strings.Fields(tags[0]), ""))
-	if first == "v=dkim1" {
-		return true
+	if k, v, ok := strings.Cut(tags[0], "="); ok && strings.EqualFold(strings.TrimSpace(k), "v") {
+		return strings.EqualFold(strings.TrimSpace(v), "dkim1")
 	}
+	var p string
+	hasP, hasK := false, false
 	for _, t := range tags {
-		if k, _, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == "p" {
-			return true
+		k, v, ok := strings.Cut(t, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "p":
+			hasP, p = true, strings.Join(strings.Fields(v), "")
+		case "k":
+			hasK = true
 		}
 	}
-	return false
+	return hasP && (hasK || isBase64(p))
+}
+
+func isBase64(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') {
+			return false
+		}
+	}
+	return true
 }
 
 func planTXT(w Want, txt []cloudflare.Record) Action {

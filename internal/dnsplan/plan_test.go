@@ -488,6 +488,9 @@ func TestDKIMForeignTXT(t *testing.T) {
 		{"two dkim", []cloudflare.Record{rec("d1", "TXT", name, "v=DKIM1; p=A"), rec("d2", "TXT", name, "v=DKIM1; p=B")}, Conflict, "dns.reason.multiple_dkim", "d1"},
 		{"one dkim other key", []cloudflare.Record{rec("d", "TXT", name, "v=DKIM1; k=rsa; p=OLD")}, Update, "dns.reason.dkim_changed", "d"},
 		{"dkim without v tag", []cloudflare.Record{rec("d", "TXT", name, "k=rsa; p=OLD")}, Update, "dns.reason.dkim_changed", "d"},
+		{"dmarc at selector", []cloudflare.Record{rec("x", "TXT", name, "v=DMARC1; p=none")}, Conflict, "dns.reason.foreign_txt", "x"},
+		{"p tag not base64", []cloudflare.Record{rec("x", "TXT", name, "foo=bar; p=xyz!")}, Conflict, "dns.reason.foreign_txt", "x"},
+		{"bare base64 p tag", []cloudflare.Record{rec("d", "TXT", name, "p=MIIB AAAA+/==")}, Update, "dns.reason.dkim_changed", "d"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
