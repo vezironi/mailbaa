@@ -264,28 +264,27 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 	s.render(w, r, status, "domain", page)
 }
 
-// dnsRecords lists the records the domain needs. All domains use the one
-// server hostname as MX.
+// dnsRecords lists the records the domain and its active domain aliases
+// need: the DNS wizard's records (domainTarget), so the page and the
+// wizard never disagree. Without a hostname no record can be listed.
 func (s *Server) dnsRecords(d store.Domain) (recs []dnsRecord, noHost, noDKIM bool, err error) {
-	host, err := s.store.GetSetting("hostname")
-	if errors.Is(err, store.ErrNotFound) || (err == nil && host == "") {
-		noHost = true
-	} else if err != nil {
+	t, errKey, noDKIM, err := s.domainTarget(d)
+	if err != nil {
 		return nil, false, false, err
-	} else {
-		recs = append(recs, dnsRecord{d.Name, "MX", "10 " + host})
 	}
-	recs = append(recs, dnsRecord{d.Name, "TXT", "v=spf1 mx -all"})
-	sel, pub, err := s.store.ActiveDKIMKey(d.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		noDKIM = true
-	} else if err != nil {
-		return nil, false, false, err
-	} else {
-		recs = append(recs, dnsRecord{sel + "._domainkey." + d.Name, "TXT", dkim.TXTValue(pub)})
+	if errKey == "dns.hostname_missing" {
+		_, _, err := s.store.ActiveDKIMKey(d.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, true, true, nil
+		}
+		return nil, true, false, err
 	}
-	recs = append(recs, dnsRecord{"_dmarc." + d.Name, "TXT", "v=DMARC1; p=quarantine; rua=mailto:postmaster@" + d.Name})
-	return recs, noHost, noDKIM, nil
+	for _, g := range t.Groups {
+		for _, w := range g.Wants {
+			recs = append(recs, dnsRecord{w.Name, w.Type, wantValue(w)})
+		}
+	}
+	return recs, false, noDKIM, nil
 }
 
 // GET /domains/{id}

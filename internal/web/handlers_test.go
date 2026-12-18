@@ -366,20 +366,47 @@ func TestDomainPageShowsDNSRecords(t *testing.T) {
 	if err := dkim.EnsureForDomain(e.st, e.dkim, d.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.st.CreateDomainAlias("b.com", d.ID); err != nil {
+		t.Fatal(err)
+	}
 	sel, _, _ := e.st.ActiveDKIMKey(d.ID)
 	s := e.loginAs("admin")
 	b := expectStatus(t, e.get(fmt.Sprintf("/domains/%d", d.ID), s.c), 200, "page")
+	// The same records as the DNS wizard (dnsplan.DomainRecords), for the
+	// domain and its active domain aliases.
 	for _, want := range []string{
+		"<td><code>a.com</code></td><td>MX</td><td><code class=\"wrap\">10 mail.example.net</code></td>",
 		"v=DKIM1; k=rsa; p=",
 		"v=spf1 mx -all",
-		"mail.example.net",
 		sel + "._domainkey.a.com",
 		"_dmarc.a.com",
 		"v=DMARC1; p=quarantine; rua=mailto:postmaster@a.com",
+		"<td><code>autoconfig.a.com</code></td><td>CNAME</td><td><code class=\"wrap\">mail.example.net</code></td>",
+		"<td><code>autodiscover.a.com</code></td><td>CNAME</td>",
+		"<td><code>_submissions._tcp.a.com</code></td><td>SRV</td><td><code class=\"wrap\">0 1 465 mail.example.net</code></td>",
+		"<td><code>_autodiscover._tcp.a.com</code></td><td>SRV</td><td><code class=\"wrap\">0 1 443 mail.example.net</code></td>",
+		"<td><code>b.com</code></td><td>MX</td>",
+		sel + "._domainkey.b.com",
 	} {
 		if !strings.Contains(b, want) {
 			t.Errorf("page lacks %q", want)
 		}
+	}
+}
+
+func TestDomainPageDNSWithoutHostname(t *testing.T) {
+	e := newEnv(t)
+	d, err := e.st.CreateDomain(store.Domain{Name: "a.com", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := e.loginAs("admin")
+	b := expectStatus(t, e.get(fmt.Sprintf("/domains/%d", d.ID), s.c), 200, "page")
+	if !strings.Contains(b, tr("dns.hostname_missing")) {
+		t.Fatal("no hostname warning")
+	}
+	if strings.Contains(b, "<td>MX</td>") {
+		t.Fatal("MX shown without a hostname")
 	}
 }
 
