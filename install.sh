@@ -21,6 +21,25 @@ warn() { printf 'UYARI: %s\n' "$*" >&2; }
 cd "$(dirname -- "$0")"
 [ -f docker-compose.yml ] || die "docker-compose.yml bulunamadı; install.sh'i mailbaa deposunun içinden çalıştırın"
 
+# Terminal echo comes back however the script ends (Ctrl-C during a
+# password prompt included).
+STTY_OFF=0
+restore_tty() {
+	if [ "$STTY_OFF" = 1 ]; then
+		stty echo 2>/dev/null || true
+		STTY_OFF=0
+	fi
+}
+trap restore_tty EXIT
+trap 'restore_tty; exit 130' INT TERM
+
+# read_line: one line into REPLY; end of input stops the installer (no
+# endless prompt loops when stdin is closed).
+read_line() {
+	REPLY=""
+	IFS= read -r REPLY || [ -n "$REPLY" ] || die "girdi bitti; kurulum durduruldu"
+}
+
 # ask PROMPT DEFAULT: reads a line into REPLY (DEFAULT when empty).
 ask() {
 	if [ -n "$2" ]; then
@@ -28,15 +47,15 @@ ask() {
 	else
 		printf '%s: ' "$1"
 	fi
-	IFS= read -r REPLY || REPLY=""
+	read_line
 	[ -n "$REPLY" ] || REPLY=$2
 }
 
 # yes_no PROMPT: true for y/e (yes/evet); default no.
 yes_no() {
 	printf '%s [e/H]: ' "$1"
-	IFS= read -r ans || ans=""
-	case "$ans" in
+	read_line
+	case "$REPLY" in
 	e | E | evet | Evet | y | Y | yes | Yes) return 0 ;;
 	*) return 1 ;;
 	esac
@@ -46,13 +65,34 @@ yes_no() {
 read_secret() {
 	printf '%s' "$1"
 	if [ -t 0 ]; then
+		STTY_OFF=1
 		stty -echo
-		IFS= read -r REPLY || REPLY=""
-		stty echo
+		read_line
+		restore_tty
 		printf '\n'
 	else
-		IFS= read -r REPLY || REPLY=""
+		read_line
 	fi
+}
+
+# valid_hostname NAME: letters, digits, dots and dashes; at least one dot;
+# labels neither empty nor starting/ending with a dash.
+valid_hostname() {
+	case "$1" in
+	"" | *[!a-z0-9.-]* | .* | *. | *..* | -* | *- | *.-* | *-.*) return 1 ;;
+	*.*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# valid_email ADDR: one @, something on both sides, a dot in the domain, no
+# spaces or quotes (Let's Encrypt checks it properly).
+valid_email() {
+	case "$1" in
+	*[[:space:]]* | *\"* | *\'* | *@*@*) return 1 ;;
+	?*@?*.?*) return 0 ;;
+	*) return 1 ;;
+	esac
 }
 
 # --- 1. Operating system -----------------------------------------------------
@@ -95,13 +135,19 @@ if [ "$write_env" = 1 ]; then
 	while :; do
 		ask "Posta sunucusunun adı (ör. mail.ornek.com)" "$default_host"
 		host=$(printf '%s' "$REPLY" | tr '[:upper:]' '[:lower:]')
-		case "$host" in
-		*.*) break ;;
-		*) warn "tam bir alan adı girin (ör. mail.ornek.com)" ;;
-		esac
+		if valid_hostname "$host"; then
+			break
+		fi
+		warn "tam bir alan adı girin: yalnızca harf, rakam, nokta ve tire (ör. mail.ornek.com)"
 	done
-	ask "Let's Encrypt bildirimleri için e-posta (boş bırakılabilir)" ""
-	acme_email=$REPLY
+	while :; do
+		ask "Let's Encrypt bildirimleri için e-posta (boş bırakılabilir)" ""
+		acme_email=$REPLY
+		if [ -z "$acme_email" ] || valid_email "$acme_email"; then
+			break
+		fi
+		warn "geçerli bir e-posta adresi girin (ör. siz@ornek.com) ya da boş bırakın"
+	done
 	detected_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
 	ask "Sunucunun genel IP adresi" "$detected_ip"
 	public_ip=$REPLY
@@ -135,6 +181,8 @@ if [ -z "$running" ] && command -v ss >/dev/null 2>&1; then
 	done
 	[ -z "$busy" ] || die "şu portlar başka bir program tarafından kullanılıyor:$busy (ss -ltnp ile bakın; ör. apache2, nginx, exim4, postfix durdurulmalı)"
 	info "Port 25, 80 ve 443 boş."
+elif [ -z "$running" ]; then
+	warn "ss bulunamadı (iproute2); 25/80/443 portlarının boş olduğu kontrol edilemedi"
 fi
 
 out25=1

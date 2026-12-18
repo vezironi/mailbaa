@@ -64,6 +64,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return runBackupDB(args[1:], stdout)
 	case "health":
 		return runHealth(args[1:], stdout)
+	case "integrity-check":
+		// Hidden: used by scripts/mailbaa restore.
+		return runIntegrityCheck(args[1:], stdout)
 	case "serve":
 		return runServe(args[1:], stdout)
 	case "guard":

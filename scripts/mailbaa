@@ -24,6 +24,9 @@
 # Needs: docker with compose v2, tar, gzip, sha256sum (Debian/Ubuntu: all
 # preinstalled). Docker access usually means root or the docker group.
 set -eu
+# No pathname expansion anywhere: lists (volume and member names) are split
+# unquoted on purpose and must never glob.
+set -f
 
 die() {
 	printf 'hata: %s\n' "$*" >&2
@@ -130,23 +133,44 @@ wait_healthy() {
 	die "panel $1 saniye içinde hazır olmadı (kayıtlar yukarıda)"
 }
 
-# read_secret PROMPT: reads a line without echo when stdin is a terminal.
+# read_secret PROMPT: reads a line without echo when stdin is a terminal;
+# end of input is an error. Echo comes back on exit and on Ctrl-C (cleanup).
+STTY_OFF=0
 read_secret() {
 	printf '%s' "$1" >&2
+	REPLY=""
 	if [ -t 0 ]; then
+		STTY_OFF=1
 		stty -echo
-		IFS= read -r REPLY || REPLY=""
+		IFS= read -r REPLY || [ -n "$REPLY" ] || die "girdi bitti"
 		stty echo
+		STTY_OFF=0
 		printf '\n' >&2
 	else
-		IFS= read -r REPLY || REPLY=""
+		IFS= read -r REPLY || [ -n "$REPLY" ] || die "girdi bitti"
 	fi
 }
 
 WORK=""
+PART=""
+STACK_DOWN=""    # set to the archive while restore has the stack down
+ROLLBACK_HINT="" # printed when update fails after the backup
 cleanup() {
+	rc=$?
+	if [ "$STTY_OFF" = 1 ]; then
+		stty echo 2>/dev/null || true
+	fi
 	if [ -n "$WORK" ]; then
 		rm -rf "$WORK"
+	fi
+	if [ -n "$PART" ]; then
+		rm -f "$PART"
+	fi
+	if [ "$rc" != 0 ] && [ -n "$STACK_DOWN" ]; then
+		printf '\nGeri yükleme yarıda kaldı ve yığın durmuş olabilir. Aynı arşivle yeniden çalıştırmak kurtarır:\n  scripts/mailbaa restore %s\n' "$STACK_DOWN" >&2
+	fi
+	if [ "$rc" != 0 ] && [ -n "$ROLLBACK_HINT" ]; then
+		printf '\n%s\n' "$ROLLBACK_HINT" >&2
 	fi
 }
 trap cleanup EXIT
@@ -170,6 +194,9 @@ cmd_backup() {
 	done
 	ensure_helper_image
 
+	# Archives are private; the old umask comes back at the end so update's
+	# git pull and build do not inherit 077.
+	old_umask=$(umask)
 	umask 077
 	mkdir -p backups
 	chmod 700 backups
@@ -191,14 +218,19 @@ cmd_backup() {
 
 	for v in $vols; do
 		info "Arşivleniyor: $v"
+		excl=""
 		if [ "$v" = mb-panel ]; then
 			# The live panel DB is never copied: db.tar has its snapshot.
-			script='tar -C /src --numeric-owner --exclude=./panel.db --exclude=./panel.db-wal --exclude=./panel.db-shm -cf - .'
-		else
-			script='tar -C /src --numeric-owner -cf - .'
+			excl="--exclude=./panel.db --exclude=./panel.db-wal --exclude=./panel.db-shm"
 		fi
-		hrun -v "$(vol "$v"):/src:ro" "$HELPER_IMAGE" -c "$script" >"$WORK/$v.tar" </dev/null ||
-			die "$v arşivlenemedi"
+		# Live volumes change while tar reads them (Maildir deliveries, Dovecot
+		# indexes): GNU tar then exits 1 ("file changed as we read it", "file
+		# removed before we read it"). That is a warning here; 2 or more
+		# (unreadable source, write error) stays fatal.
+		# shellcheck disable=SC2016 # $rc expands inside the helper
+		hrun -v "$(vol "$v"):/src:ro" "$HELPER_IMAGE" -c \
+			"tar -C /src --numeric-owner --warning=no-file-changed --warning=no-file-removed $excl -cf - .; "'rc=$?; [ "$rc" -le 1 ] || exit "$rc"' \
+			>"$WORK/$v.tar" </dev/null || die "$v arşivlenemedi"
 	done
 	if [ "$with_queue" = 1 ]; then
 		info "Not: posta kuyruğu (mb-postfix) çalışırken kopyalandı; o anda işlenen iletiler eksik olabilir."
@@ -220,12 +252,15 @@ cmd_backup() {
 	(cd "$WORK" && sha256sum $members >SHA256SUMS)
 
 	BACKUP_FILE="backups/mailbaa-$ts.tar.gz"
+	PART="$BACKUP_FILE.part"
 	# shellcheck disable=SC2086
-	tar -C "$WORK" -czf "$BACKUP_FILE.part" SHA256SUMS $members
-	chmod 600 "$BACKUP_FILE.part"
-	mv "$BACKUP_FILE.part" "$BACKUP_FILE"
+	tar -C "$WORK" -czf "$PART" SHA256SUMS $members
+	chmod 600 "$PART"
+	mv "$PART" "$BACKUP_FILE"
+	PART=""
 	rm -rf "$WORK"
 	WORK=""
+	umask "$old_umask"
 	info "Yedek hazır: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
 	info "Bu dosya secret.key ve tüm postaları içerir: sunucu dışında güvenli bir yere kopyalayın."
 }
@@ -239,7 +274,8 @@ cmd_restore() {
 	[ -f "$file" ] || die "dosya yok: $file"
 	setup_project
 
-	# Only the known member names, nothing else (no paths, no links).
+	# Only the known member names, nothing else (no paths), and only regular
+	# files (no links, directories or devices).
 	members=$(tar -tzf "$file") || die "arşiv okunamadı: $file"
 	for m in $members; do
 		case "$m" in
@@ -247,13 +283,34 @@ cmd_restore() {
 		*) die "arşivde beklenmeyen üye: $m" ;;
 		esac
 	done
+	listing=$(tar -tvzf "$file") || die "arşiv okunamadı: $file"
+	bad_types=$(printf '%s\n' "$listing" | awk 'substr($1, 1, 1) != "-"')
+	[ -z "$bad_types" ] || die "arşivde normal dosya olmayan üye var: $bad_types"
+	# Uncompressed size (KiB) for the free-space check.
+	need_kb=$(printf '%s\n' "$listing" | awk '{ s += $3 } END { printf "%d", s / 1024 + 1 }')
 
 	umask 077
 	mkdir -p backups
+	free_kb=$(df -Pk backups | awk 'NR == 2 { print $4 }')
+	data_root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null | tr -d '\r' || true)
+	if [ -n "$data_root" ] && [ -d "$data_root" ]; then
+		# Docker's volumes on the same disk need the space a second time.
+		if [ "$(df -P backups | awk 'NR == 2 { print $6 }')" = "$(df -P "$data_root" | awk 'NR == 2 { print $6 }')" ]; then
+			need_kb=$((need_kb * 2))
+		else
+			droot_kb=$(df -Pk "$data_root" | awk 'NR == 2 { print $4 }')
+			[ "$droot_kb" -ge "$need_kb" ] || die "$data_root üzerinde yeterli boş yer yok: ${need_kb} KiB gerekli, ${droot_kb} KiB var"
+		fi
+	fi
+	[ "$free_kb" -ge "$need_kb" ] || die "yeterli boş disk yok: ${need_kb} KiB gerekli, ${free_kb} KiB var"
+
 	WORK="backups/.restore-$$"
 	rm -rf "$WORK"
 	mkdir "$WORK"
 	tar -xzf "$file" -C "$WORK"
+	for m in $members; do
+		[ -f "$WORK/$m" ] && [ ! -L "$WORK/$m" ] || die "arşiv üyesi normal dosya değil: $m"
+	done
 	[ -f "$WORK/manifest" ] && [ -f "$WORK/SHA256SUMS" ] || die "manifest veya SHA256SUMS eksik"
 	(cd "$WORK" && sha256sum -c --quiet SHA256SUMS) || die "sağlama toplamları tutmuyor: arşiv bozuk"
 	[ "$(manifest_get format)" = 1 ] || die "desteklenmeyen yedek biçimi: $(manifest_get format)"
@@ -271,6 +328,15 @@ cmd_restore() {
 	*" db "*) ;;
 	*) die "yedekte veritabanı yok" ;;
 	esac
+	# The DB snapshots must be sound before anything is stopped.
+	ensure_helper_image
+	# shellcheck disable=SC2016 # expands inside the helper container
+	ic=$(hrun "$HELPER_IMAGE" -c '
+		set -e
+		t=$(mktemp -d)
+		tar -C "$t" -xf -
+		/usr/local/lib/mailbaa/mailbaa integrity-check "$t/mail.db" "$t/panel.db"' <"$WORK/db.tar" 2>&1) ||
+		die "yedekteki veritabanları bozuk, hiçbir şey değiştirilmedi: $ic"
 
 	info "Yedek: $file"
 	info "  oluşturulma: $(manifest_get created)  kaynak: $(manifest_get source)  sürüm: $(manifest_get version)"
@@ -283,8 +349,8 @@ cmd_restore() {
 	answer=$(printf '%s' "$answer" | tr -d '\r')
 	[ "$answer" = "$confirm" ] || die "iptal edildi"
 
-	ensure_helper_image
 	info "Yığın durduruluyor..."
+	STACK_DOWN=$file
 	dc down
 	# Recreates the containers and any missing volume (with compose labels)
 	# without starting anything.
@@ -323,6 +389,7 @@ cmd_restore() {
 	info "Yığın başlatılıyor..."
 	dc up -d
 	wait_healthy 180
+	STACK_DOWN=""
 	info "Geri yükleme tamam; panel çalışıyor."
 }
 
@@ -335,12 +402,21 @@ cmd_update() {
 	info "Güncellemeden önce yedek alınıyor..."
 	cmd_backup
 	if [ -d .git ]; then
+		old_head=$(git rev-parse HEAD)
+		ROLLBACK_HINT="Güncelleme başarısız. Eski sürüme dönmek için:
+  git checkout $old_head
+  scripts/mailbaa restore $BACKUP_FILE"
+		# Checked-out files must stay readable for the image builds.
+		umask 022
 		git pull --ff-only || die "git pull --ff-only başarısız (yerel commit'ler mi var?)"
 	else
+		ROLLBACK_HINT="Güncelleme başarısız. Yedekten dönmek için: scripts/mailbaa restore $BACKUP_FILE"
+		umask 022
 		dc pull
 	fi
 	dc up -d --build
 	wait_healthy 180
+	ROLLBACK_HINT=""
 	info "Güncellendi. Sürüm: $(version)"
 }
 

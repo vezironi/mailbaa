@@ -198,3 +198,39 @@ func TestBackupDBCLI(t *testing.T) {
 		t.Fatalf("second run: %s", buf.String())
 	}
 }
+
+// integrity-check accepts a good snapshot and refuses a damaged or empty file.
+func TestIntegrityCheckCLI(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.db")
+	d, err := db.Open(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE x(a TEXT); INSERT INTO x VALUES(randomblob(100000))`); err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(dir, "snap.db")
+	if _, err := d.Exec(`VACUUM INTO ?`, snap); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	var out bytes.Buffer
+	if code := run([]string{"integrity-check", snap}, strings.NewReader(""), &out); code != 0 {
+		t.Fatalf("good snapshot: code %d: %s", code, out.String())
+	}
+	b, _ := os.ReadFile(snap)
+	for i := 4096; i < len(b) && i < 4096+2000; i++ { // damage page 2
+		b[i] ^= 0xff
+	}
+	bad := filepath.Join(dir, "bad.db")
+	os.WriteFile(bad, b, 0o600)
+	empty := filepath.Join(dir, "empty.db")
+	os.WriteFile(empty, nil, 0o600)
+	for _, p := range []string{bad, empty, filepath.Join(dir, "missing.db")} {
+		out.Reset()
+		if code := run([]string{"integrity-check", snap, p}, strings.NewReader(""), &out); code != 1 {
+			t.Fatalf("%s: code %d: %s", p, code, out.String())
+		}
+	}
+}

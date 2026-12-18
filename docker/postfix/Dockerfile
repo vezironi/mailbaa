@@ -28,6 +28,7 @@ COPY docker/postfix/sql/ /etc/postfix/sql/
 COPY --chmod=0755 docker/postfix/entrypoint.sh /entrypoint.sh
 COPY --from=agent /out/mailbaa-agent /usr/local/bin/mailbaa-agent
 RUN chmod 0644 /etc/postfix/main.cf /etc/postfix/master.cf \
+ && chmod 0755 /etc/postfix/sql \
  && chmod 0640 /etc/postfix/sql/*.cf && chown root:mailbaa /etc/postfix/sql/*.cf
 EXPOSE 25 465 587
 ENTRYPOINT ["/entrypoint.sh"]

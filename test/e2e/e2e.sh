@@ -1093,7 +1093,28 @@ done
 # The earlier message (step 2) is in veli's INBOX before the backup.
 before="$(imap_uids veli@ornek.test "$VELI_PW" "$SUBJ2")"
 [ -n "${before// /}" ] || fail "step 2 message missing before the backup"
-bout="$("${MB_CLI[@]}" backup 2>&1)" || fail "scripts/mailbaa backup" "$bout"
+# Back up a busy server: inbound mail keeps arriving in veli's Maildir (new
+# files, Dovecot index updates) while tar reads mb-vmail.
+CHURN_LOG="$(mktemp)"
+churn() {
+	trap - ERR
+	set +eE
+	local i
+	for i in $(seq 1 60); do
+		t swaks --timeout 30 --server postfix:25 --from "churn@disari.test" --to veli@ornek.test \
+			--header "Subject: churn-$RUN_ID-$i" --body "churn $i" >/dev/null 2>&1 && echo "sent $i"
+		[ -e "$CHURN_LOG.stop" ] && break
+	done
+}
+churn >"$CHURN_LOG" &
+CHURN_PID=$!
+sleep 3
+bout="$("${MB_CLI[@]}" backup 2>&1)" || { touch "$CHURN_LOG.stop"; wait "$CHURN_PID" || true; fail "scripts/mailbaa backup (during deliveries)" "$bout"; }
+churn_during="$(grep -c '^sent' "$CHURN_LOG" || true)"
+touch "$CHURN_LOG.stop"
+wait "$CHURN_PID" || true
+[ "$churn_during" -ge 1 ] || fail "no message was delivered while the backup ran"
+wait_mail veli@ornek.test "$VELI_PW" "churn-$RUN_ID-1" 60
 BACKUP_FILE="$(sed -n 's/^Yedek hazır: \([^ ]*\) .*/\1/p' <<<"$bout" | tr -d '\r')"
 [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ] || fail "no archive reported" "$bout"
 members="$(tar -tzf "$BACKUP_FILE" | LC_ALL=C sort | tr '\n' ' ')"
@@ -1149,6 +1170,7 @@ sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_P
 	--from ali@ornek.test --to veli@ornek.test --header "Subject: $SUBJ20" --body "after restore"
 [ "$SW_RC" -eq 0 ] || fail "submission after restore" "$SW_OUT"
 wait_mail veli@ornek.test "$VELI_PW" "$SUBJ20" 60
-pass "scheduled archive 600 in panel-only mb-backup; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
+rm -f "$CHURN_LOG" "$CHURN_LOG.stop"
+pass "scheduled archive 600 in panel-only mb-backup; backup with $churn_during deliveries running; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
 
 echo "ALL PASSED"

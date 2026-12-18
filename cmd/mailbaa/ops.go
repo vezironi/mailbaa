@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -131,4 +133,46 @@ func runHealth(args []string, stdout io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "ok")
 	return 0
+}
+
+// runIntegrityCheck opens each SQLite file and runs PRAGMA integrity_check;
+// exit 0 only when every file answers "ok". scripts/mailbaa restore runs it
+// on the archived snapshots before it stops anything.
+func runIntegrityCheck(args []string, stdout io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stdout, "usage: mailbaa integrity-check <db file>...")
+		return 2
+	}
+	code := 0
+	for _, p := range args {
+		res, err := integrityCheck(p)
+		if err != nil {
+			fmt.Fprintf(stdout, "%s: error: %v\n", p, err)
+			code = 1
+			continue
+		}
+		fmt.Fprintf(stdout, "%s: %s\n", p, res)
+		if res != "ok" {
+			code = 1
+		}
+	}
+	return code
+}
+
+func integrityCheck(path string) (string, error) {
+	if fi, err := os.Stat(path); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() || fi.Size() == 0 {
+		return "", errors.New("not a non-empty regular file")
+	}
+	d, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		return "", err
+	}
+	defer d.Close()
+	var res string
+	if err := d.QueryRow(`PRAGMA integrity_check`).Scan(&res); err != nil {
+		return "", err
+	}
+	return res, nil
 }
