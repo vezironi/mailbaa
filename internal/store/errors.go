@@ -1,0 +1,13 @@
+// Package store holds the data-access layer over the shared SQLite database.
+package store
+
+import "errors"
+
+var (
+	ErrNotFound       = errors.New("not found")
+	ErrExists         = errors.New("already exists")
+	ErrInvalidDomain  = errors.New("invalid domain")
+	ErrDomainNotEmpty = errors.New("domain still has mailboxes")
+	ErrLimitExceeded  = errors.New("limit exceeded")
+	ErrInvalidAddress = errors.New("invalid address")
+)

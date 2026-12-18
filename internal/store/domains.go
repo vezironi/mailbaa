@@ -1,0 +1,213 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+
+	"golang.org/x/net/idna"
+	"modernc.org/sqlite"
+)
+
+// Store is the data-access layer; the panel is the only writer of DB.
+type Store struct{ DB *sql.DB }
+
+// New wraps an open, migrated database.
+func New(db *sql.DB) *Store { return &Store{DB: db} }
+
+// Domain is a hosted mail domain. Name is punycode; DisplayName is derived.
+type Domain struct {
+	ID               int64
+	Name             string
+	DisplayName      string
+	Active           bool
+	MaxMailboxes     int64
+	MaxTotalQuota    int64
+	MaxMailboxQuota  int64
+	DefaultQuota     int64
+	SendLimitPerHour int
+}
+
+// NormalizeDomain trims, lowercases, drops a trailing dot and converts to
+// punycode. It returns the ASCII and Unicode forms.
+func NormalizeDomain(in string) (ascii, unicode string, err error) {
+	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(in)), ".")
+	if s == "" || !strings.Contains(s, ".") {
+		return "", "", ErrInvalidDomain
+	}
+	ascii, err = idna.Lookup.ToASCII(s)
+	if err != nil || ascii == "" || !strings.Contains(ascii, ".") {
+		return "", "", ErrInvalidDomain
+	}
+	ascii = strings.ToLower(ascii)
+	for _, label := range strings.Split(ascii, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", "", ErrInvalidDomain
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return "", "", ErrInvalidDomain
+			}
+		}
+	}
+	if len(ascii) > 253 {
+		return "", "", ErrInvalidDomain
+	}
+	unicode, err = idna.Lookup.ToUnicode(ascii)
+	if err != nil {
+		unicode = ascii
+	}
+	return ascii, unicode, nil
+}
+
+const domainCols = `id, name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour`
+
+type scanner interface{ Scan(...any) error }
+
+func scanDomain(r scanner) (Domain, error) {
+	var d Domain
+	var active int
+	if err := r.Scan(&d.ID, &d.Name, &active, &d.MaxMailboxes, &d.MaxTotalQuota,
+		&d.MaxMailboxQuota, &d.DefaultQuota, &d.SendLimitPerHour); err != nil {
+		return Domain{}, err
+	}
+	d.Active = active != 0
+	if u, err := idna.Lookup.ToUnicode(d.Name); err == nil {
+		d.DisplayName = u
+	} else {
+		d.DisplayName = d.Name
+	}
+	return d, nil
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// isUnique reports a SQLite UNIQUE/PRIMARY KEY constraint violation.
+func isUnique(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		c := se.Code()
+		return c == 2067 || c == 1555 // SQLITE_CONSTRAINT_UNIQUE / _PRIMARYKEY
+	}
+	return false
+}
+
+// CreateDomain inserts a domain; d.Name is normalized to punycode.
+func (s *Store) CreateDomain(d Domain) (Domain, error) {
+	ascii, _, err := NormalizeDomain(d.Name)
+	if err != nil {
+		return Domain{}, err
+	}
+	res, err := s.DB.Exec(`INSERT INTO domains(name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour)
+		VALUES(?,?,?,?,?,?,?)`, ascii, b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota,
+		d.MaxMailboxQuota, d.DefaultQuota, d.SendLimitPerHour)
+	if err != nil {
+		if isUnique(err) {
+			return Domain{}, ErrExists
+		}
+		return Domain{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Domain{}, err
+	}
+	return s.GetDomain(id)
+}
+
+// GetDomain returns a domain by id or ErrNotFound.
+func (s *Store) GetDomain(id int64) (Domain, error) {
+	d, err := scanDomain(s.DB.QueryRow(`SELECT `+domainCols+` FROM domains WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Domain{}, ErrNotFound
+	}
+	return d, err
+}
+
+// GetDomainByName looks up by name in any case / Unicode or punycode form.
+func (s *Store) GetDomainByName(name string) (Domain, error) {
+	ascii, _, err := NormalizeDomain(name)
+	if err != nil {
+		return Domain{}, ErrNotFound
+	}
+	d, err := scanDomain(s.DB.QueryRow(`SELECT `+domainCols+` FROM domains WHERE name=?`, ascii))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Domain{}, ErrNotFound
+	}
+	return d, err
+}
+
+// ListDomains returns all domains when ids is nil, otherwise only those ids
+// (an empty non-nil slice yields no domains).
+func (s *Store) ListDomains(ids []int64) ([]Domain, error) {
+	q := `SELECT ` + domainCols + ` FROM domains`
+	var args []any
+	if ids != nil {
+		if len(ids) == 0 {
+			return []Domain{}, nil
+		}
+		q += ` WHERE id IN (?` + strings.Repeat(",?", len(ids)-1) + `)`
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	q += ` ORDER BY name`
+	rows, err := s.DB.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Domain{}
+	for rows.Next() {
+		d, err := scanDomain(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// UpdateDomain updates the mutable fields (the name is immutable).
+func (s *Store) UpdateDomain(d Domain) error {
+	res, err := s.DB.Exec(`UPDATE domains SET active=?, max_mailboxes=?, max_total_quota=?,
+		max_mailbox_quota=?, default_quota=?, send_limit_per_hour=? WHERE id=?`,
+		b2i(d.Active), d.MaxMailboxes, d.MaxTotalQuota, d.MaxMailboxQuota,
+		d.DefaultQuota, d.SendLimitPerHour, d.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteDomain removes an empty domain (aliases, DKIM keys cascade). A domain
+// that still has mailboxes returns ErrDomainNotEmpty and is left untouched.
+func (s *Store) DeleteDomain(id int64) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM mailboxes WHERE domain_id=?`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrDomainNotEmpty
+	}
+	res, err := tx.Exec(`DELETE FROM domains WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if c, _ := res.RowsAffected(); c == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}

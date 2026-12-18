@@ -20,7 +20,7 @@ var migrationFS embed.FS
 // busy_timeout=5000 and foreign_keys=ON applied to every connection.
 func Open(path string) (*sql.DB, error) {
 	dsn := "file:" + filepath.ToSlash(path) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+		"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
