@@ -379,6 +379,21 @@ Bu modda:
 - Oturum çerezleri yine `Secure`'dır: panele yalnızca `https://` ile dışarıdaki
   site üzerinden girin.
 - Let's Encrypt HTTP doğrulaması (port 80) yapılmaz.
+- Web sunucusu bir isteği düz HTTP ile aldıysa (`X-Forwarded-Proto: http`)
+  panel yalnızca Thunderbird'ün otomatik ayar yollarını yanıtlar; giriş, panel
+  ve API `https://<sunucu adı>`'na yönlendirilir (308).
+- Bozuk bir `X-Forwarded-For` (istemci yerinde IP olmayan bir değer) güvenilen
+  proxy'nin adresine düşmez: bu istekler ortak `100::` adresinden (`100::/64`,
+  günlükte `invalid-xff`) sayılır ve eşik aşılınca birlikte engellenir.
+  Başlıksız gelen istekler proxy'nin adresinden sayılır; panel bunu bir kez
+  uyarı olarak günlüğe yazar.
+- Güvenilen adres compose ağ geçidi olduğu için sunucunun kendisinde çalışan
+  her süreç (`127.0.0.1:8080`'e bağlanan) güvenilir sayılır ve
+  `X-Forwarded-For` gönderebilir. Sunucuda güvenmediğiniz kullanıcılar varsa
+  bunu göz önünde bulundurun.
+- `127.0.0.1`'e yayınlanan portların yalnızca sunucudan erişilebilir olması
+  için Docker 28 veya yenisi önerilir (eski sürümlerde aynı ağdaki makineler
+  bu porta doğrudan yönlendirmeyle ulaşabiliyordu).
 
 `install.sh` sonunda örnek bir nginx ayarı yazdırır. Özü:
 
@@ -395,22 +410,48 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
-# Thunderbird düz HTTP'yi de dener: autoconfig adlarını 80'de yönlendirmeden iletin.
+# Thunderbird düz HTTP'yi de dener: 80'de yalnızca otomatik ayar yollarını iletin.
 server {
     listen 80;
     server_name autoconfig.ornek.com autodiscover.ornek.com;
-    location / {
+    location = /mail/config-v1.1.xml {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
+    location ^~ /.well-known/autoconfig/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
 }
 ```
+
+`autoconfig.`/`autodiscover.` adlarının HTTPS'i (sertifikası dahil) proxy
+modunda web sunucunuzun işidir: panel bu adlar için sertifika almaz; 443
+bloğunu bu adları içeren bir sertifikayla çoğaltın.
 
 `X-Forwarded-For`'u `$proxy_add_x_forwarded_for` ile ekleyin (üzerine yazan
 `$remote_addr` da olur); nginx ile panel arasında başka bir proxy varsa onu
 `MAILBAA_TRUSTED_PROXY`'ye ekleyin.
+
+Panel adı Cloudflare proxy'sinin (turuncu bulut) arkasındaysa nginx'in
+gördüğü adres Cloudflare'inkidir. nginx'te gerçek istemciyi geri alın
+(Cloudflare'in güncel IP aralıklarının tamamını yazın):
+
+```nginx
+# http { ... } içinde
+set_real_ip_from 173.245.48.0/20;   # ... Cloudflare'in diğer IPv4/IPv6 aralıkları
+set_real_ip_from 2400:cb00::/32;
+real_ip_header CF-Connecting-IP;
+```
+
+Böylece `$proxy_add_x_forwarded_for` gerçek istemciyi ekler.
 
 ### Postfix/Dovecot sertifikası (proxy modu)
 
@@ -419,14 +460,13 @@ eder. Proxy modunda bu sertifika iki yoldan biriyle gelir:
 
 1. **Cloudflare DNS-01 (önerilen).** Ayarlar > *Sertifika (proxy modu)*
    bölümünde kendi Cloudflare token'larınızdan birini seçin (token'ın
-   `Zone:DNS:Edit` izni olmalı). Panel Let's Encrypt'ten sunucu adı için (ve
-   DNS'i bu sunucuyu gösteren `autoconfig.`/`autodiscover.` adları için)
+   `Zone:DNS:Edit` izni olmalı). Panel Let's Encrypt'ten sunucu adı için
    DNS-01 ile sertifika alır ve yeniler. Bu sırada Cloudflare'de **yalnızca**
    `_acme-challenge.<ad>` TXT kayıtları eklenir ve doğrulamadan sonra silinir;
    başka kayda dokunulmaz. Token yalnızca sahibi aktif bir süper yönetici
-   olduğu sürece kullanılır ve kayıtlara yazılmaz. `autoconfig`/`autodiscover`
-   sertifikaları `mb-certs` volume'unda `extra/<ad>/` altındadır; nginx'te
-   kullanmak isterseniz oradan alabilirsiniz.
+   olduğu sürece kullanılır ve kayıtlara yazılmaz. Başka bir süper yöneticinin
+   seçtiği token, siz "Hiçbiri" ile kaydetseniz de kalır; kaldırmak için
+   "Diğer yöneticinin token'ını kaldır" kutusunu işaretleyin.
 2. **Elle.** Token seçilmezse sertifika dosyaları elle konur; ör. sunucudaki
    certbot'un sertifikası:
 

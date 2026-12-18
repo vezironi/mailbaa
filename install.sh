@@ -175,9 +175,6 @@ fi
 # --- 4. Ports and outbound SMTP ----------------------------------------------------
 # proxy=1: the panel runs behind the host's web server (docker-compose.proxy.yml).
 proxy=0
-if grep -q '^MAILBAA_PROXY=true$' .env; then
-	proxy=1
-fi
 
 # port_busy PORT: something listens on TCP PORT.
 port_busy() {
@@ -197,6 +194,17 @@ enable_proxy() {
 	proxy=1
 	info "Proxy modu açıldı (.env: MAILBAA_PROXY=true, COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml)."
 }
+
+# Proxy mode needs both lines; re-assert COMPOSE_FILE when only
+# MAILBAA_PROXY=true is there (e.g. .env edited by hand).
+if grep -q '^MAILBAA_PROXY=true$' .env; then
+	if grep -q '^COMPOSE_FILE=.*docker-compose.proxy.yml' .env; then
+		proxy=1
+	else
+		warn ".env'de MAILBAA_PROXY=true var ama COMPOSE_FILE satırı eksik; ekleniyor"
+		enable_proxy
+	fi
+fi
 
 running=$(docker compose ps --status running -q 2>/dev/null || true)
 if [ -z "$running" ] && command -v ss >/dev/null 2>&1; then
@@ -322,17 +330,27 @@ server {
 }
 # Posta programlarının otomatik ayarı: her domain için autoconfig.<domain> ve
 # autodiscover.<domain> (ORNEK.COM yerine domainlerinizi yazın). Thunderbird düz
-# HTTP'yi de dener: 80'de yönlendirmeden panele iletin. 443 için bu adları içeren bir
-# sertifikayla yukarıdaki 443 bloğunu çoğaltın.
+# HTTP'yi de dener: 80'de yalnızca otomatik ayar yollarını iletin, gerisini HTTPS'e
+# yönlendirin. HTTPS için bu adları içeren bir sertifikayla (ör. certbot) yukarıdaki
+# 443 bloğunu çoğaltın; proxy modunda bu sertifikalar web sunucunuzun işidir.
 server {
     listen 80;
     listen [::]:80;
     server_name autoconfig.ORNEK.COM autodiscover.ORNEK.COM;
-    location / {
+    location = /mail/config-v1.1.xml {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host \$host;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location ^~ /.well-known/autoconfig/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location / {
+        return 301 https://\$host\$request_uri;
     }
 }
 

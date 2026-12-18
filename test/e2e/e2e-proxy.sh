@@ -131,11 +131,44 @@ grep -q "^login *$client_ip " <<<"$list" || fail "direct failures not counted on
 if grep -q "$FORGED" <<<"$list"; then fail "forged X-Forwarded-For believed from an untrusted peer" "$list"; fi
 pass "direct to panel:8080 with a forged X-Forwarded-For: counted on $client_ip"
 
-step "autoconfig over plain HTTP via nginx"
+step "malformed X-Forwarded-For is still blocked"
+"${DC[@]}" exec -T panel mailbaa guard unblock all >/dev/null
+# Garbage left of the client (nginx appends the client): ignored.
+for _ in $(seq 1 10); do
+	st="$(login_status /tmp/bad2 nobody wrong-password -H "X-Forwarded-For: x, , not-an-ip")"
+	[ "$st" = 200 ] || [ "$st" = 401 ] || [ "$st" = 429 ] || fail "failed login answered $st"
+done
+list="$("${DC[@]}" exec -T panel mailbaa guard list 2>&1)" || fail "guard list" "$list"
+grep -q "^login *$client_ip " <<<"$list" || fail "garbage-left XFF: client $client_ip not blocked" "$list"
+"${DC[@]}" exec -T panel mailbaa guard unblock all >/dev/null
+# Garbage as the only element (a proxy that passes the header through):
+# counted on the invalid-xff address 100::, never on the exempt proxy.
+for _ in $(seq 1 10); do
+	st="$(login_status /tmp/bad3 nobody wrong-password -H 'Host: passthru.test' -H "X-Forwarded-For: x")"
+	[ "$st" = 200 ] || [ "$st" = 401 ] || [ "$st" = 429 ] || fail "failed login (passthru) answered $st"
+done
+st="$(login_status /tmp/bad3 nobody wrong-password -H 'Host: passthru.test' -H "X-Forwarded-For: also-garbage")"
+[ "$st" = 429 ] || fail "11th failed login with a malformed X-Forwarded-For: $st, want 429"
+list="$("${DC[@]}" exec -T panel mailbaa guard list 2>&1)" || fail "guard list" "$list"
+grep -q "^login *100::/64 " <<<"$list" || fail "malformed XFF not blocked as 100::/64 (invalid-xff)" "$list"
+if grep -q "$NGINX_IP" <<<"$list"; then fail "nginx was blocked" "$list"; fi
+grep -q "invalid-xff" <<<"$("${DC[@]}" logs --no-color panel)" || fail "no invalid-xff log line"
+st="$(login_status /tmp/ok admin "$ADMIN_PW")"
+[ "$st" = 303 ] || fail "well-formed client refused while invalid-xff is blocked: $st"
+pass "garbage left of the client ignored; a malformed XFF is blocked as 100::/64 after 10 failures; nginx and real clients unaffected"
+
+step "plain HTTP via nginx: autoconfig only"
 "${DC[@]}" exec -T panel mailbaa guard unblock all >/dev/null
 st="$(c curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: autoconfig.yok.test' \
 	'http://e2e-nginx/mail/config-v1.1.xml?emailaddress=a@yok.test')"
 [ "$st" = "404 " ] || fail "autoconfig via nginx:80: '$st', want '404 ' (panel's unknown-domain answer, no redirect)"
-pass "forwarded to the panel, no HTTPS redirect"
+st="$(c curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: autoconfig.yok.test' http://e2e-nginx/login)"
+[ "$st" = "301 https://autoconfig.yok.test/login" ] || fail "http /login via nginx:80: '$st', want a 301 to https"
+# A port-80 site that forwards everything: the panel redirects itself.
+st="$(c curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: naive.test' http://e2e-nginx/login)"
+[ "$st" = "308 https://mail.ornek.test/login" ] || fail "http /login through a forward-all port-80 site: '$st', want the panel's 308"
+st="$(c curl -s --max-time 20 -o /dev/null -w '%{http_code}' -H 'Host: naive.test' 'http://e2e-nginx/mail/config-v1.1.xml?emailaddress=a@yok.test')"
+[ "$st" = 404 ] || fail "autoconfig through a forward-all port-80 site: $st, want 404"
+pass "autoconfig forwarded (404 unknown domain); /login -> https (nginx 301; panel 308 when nginx forwards everything)"
 
 echo "PROXY PASSED"

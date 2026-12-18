@@ -668,7 +668,7 @@ func serve(parent context.Context, args []string, stdout io.Writer, ready func(m
 	var extra *tlscert.ExtraManager
 	var mgr *tlscert.Manager
 	cfg.OnDomainsChanged = func() { extra.Nudge() }
-	cfg.OnCertTokenChanged = func() { mgr.Nudge(); extra.Nudge() }
+	cfg.OnCertTokenChanged = func() { mgr.Nudge() }
 	var certTok func() (string, error)
 	cfg.SetCertToken = func(f func() (string, error)) { certTok = f }
 	var internalH http.Handler
@@ -694,13 +694,14 @@ func serve(parent context.Context, args []string, stdout io.Writer, ready func(m
 			Logf: logf,
 		}
 		if cfg.Proxy {
-			// Port 80 belongs to the reverse proxy: DNS-01 only (main and
-			// extra names), no challenge handler.
+			// Port 80 belongs to the reverse proxy: DNS-01 only, no challenge
+			// handler. No autoconfig/autodiscover certificates either: the
+			// panel serves no TLS here; those names are the proxy's job.
 			mgr.DNSProvider = dnsProviderFunc(certTok, newCloudflareProvider)
 		} else {
 			challenge = mgr.ChallengeHandler()
+			extra = newExtraManager(cfg.CertsDir, st, mgr, dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")), logf)
 		}
-		extra = newExtraManager(cfg.CertsDir, st, mgr, dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")), logf)
 	}
 
 	// Bind every port before serving so bind errors surface immediately and
@@ -728,10 +729,13 @@ func serve(parent context.Context, args []string, stdout io.Writer, ready func(m
 		return true
 	}
 	if cfg.Proxy {
-		// Plain HTTP for the reverse proxy, which terminates TLS. The panel
-		// routes include the autoconfig paths, so the proxy's port-80 site
-		// for autoconfig.<domain> can forward here too.
-		if !bind("proxy", *listen, newServer(web.ProxyHeaders(h, trusted)), false) {
+		// Plain HTTP for the reverse proxy, which terminates TLS. What the
+		// proxy received over plain HTTP (X-Forwarded-Proto: http) gets the
+		// same treatment as our own :80: the Thunderbird autoconfig paths,
+		// otherwise a redirect to https://<hostname>.
+		ph := web.ProxyHeaders(h, web.ProxyOptions{Trusted: trusted, Logf: logf,
+			Plain: newHTTPRedirectHandler(hostname, nil, web.AutoconfigHandler(st))})
+		if !bind("proxy", *listen, newServer(ph), false) {
 			return 1
 		}
 	} else {

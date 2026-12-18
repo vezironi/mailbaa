@@ -196,6 +196,29 @@ func TestProxyModeNoACMEHTTP(t *testing.T) {
 	if res, _ := get("/mail/config-v1.1.xml?emailaddress=a@yok.com"); res.StatusCode != http.StatusNotFound {
 		t.Fatalf("autoconfig: %d", res.StatusCode)
 	}
+	// What the proxy got over plain HTTP: autoconfig only, the rest is
+	// redirected to HTTPS on the hostname (as our own :80 does).
+	plain := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", base+path, nil)
+		req.Header.Set("X-Forwarded-For", "203.0.113.7")
+		req.Header.Set("X-Forwarded-Proto", "http")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	if res := plain("/login"); res.StatusCode != http.StatusPermanentRedirect || res.Header.Get("Location") != "https://mail.example.com/login" {
+		t.Fatalf("http /login via proxy: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if res := plain("/api/v1/domains"); res.StatusCode != http.StatusPermanentRedirect {
+		t.Fatalf("http API via proxy: %d", res.StatusCode)
+	}
+	if res := plain("/mail/config-v1.1.xml?emailaddress=a@yok.com"); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("http autoconfig via proxy: %d", res.StatusCode)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(out.String(), "no Cloudflare token chosen") {
 		if time.Now().After(deadline) {

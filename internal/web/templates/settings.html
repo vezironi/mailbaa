@@ -31,7 +31,8 @@
       <option value=""{{if eq $p.ProxyTokenID 0}} selected{{end}}>{{t .Lang "proxy.cert_manual_option"}}</option>
       {{range $p.Tokens}}<option value="{{.ID}}"{{if eq .ID $p.ProxyTokenID}} selected{{end}}>{{.Label}} (…{{.Last4}})</option>{{end}}
     </select>
-    {{if $p.ProxyTokenOther}}<p class="muted">{{t .Lang "proxy.cert_token_other" $p.ProxyTokenID}}</p>{{end}}
+    {{if $p.ProxyTokenOther}}<p class="muted">{{t .Lang "proxy.cert_token_other" $p.ProxyTokenID}}</p>
+    <label><input type="checkbox" name="clear" value="1"> {{t .Lang "proxy.cert_token_clear"}}</label>{{end}}
     <button type="submit">{{t .Lang "common.save"}}</button>
   </form>
   {{if not $p.Tokens}}<p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>{{end}}

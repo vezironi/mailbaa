@@ -3,10 +3,12 @@ package web
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 
 	"mailbaa/internal/secret"
 	"mailbaa/internal/store"
@@ -59,54 +61,127 @@ func trustedAddr(a netip.Addr, trusted []netip.Prefix) bool {
 	return false
 }
 
-// forwardedClient returns the client address a trusted proxy reported in
-// its X-Forwarded-For headers: the right-most address that is not itself a
-// trusted proxy (everything to its left was written by the client and can
-// be forged). When every hop is trusted, the left-most one. ok is false when
-// the headers are absent or any element is not an IP address.
-func forwardedClient(xff []string, trusted []netip.Prefix) (netip.Addr, bool) {
-	var hops []netip.Addr
-	for _, h := range xff {
-		for _, f := range strings.Split(h, ",") {
-			a, err := netip.ParseAddr(strings.TrimSpace(f))
-			if err != nil || a.Zone() != "" {
-				return netip.Addr{}, false
-			}
-			hops = append(hops, a.Unmap())
-		}
+// InvalidXFFAddr is the client address given to a request whose
+// X-Forwarded-For, sent by a trusted proxy, does not name a usable client
+// (the first untrusted hop from the right is not an IP address, or the
+// header is empty). It is in the discard-only prefix 100::/64 (RFC 6666),
+// so it is never a real client and never exempt: the guard counts and
+// blocks such requests together ("invalid-xff") instead of letting them
+// fall back to the proxy's own (exempt) address.
+var InvalidXFFAddr = netip.MustParseAddr("100::")
+
+// parseHop parses one X-Forwarded-For element: an IP address, optionally
+// with a port ("1.2.3.4:80", "[2001:db8::1]:80") or in brackets.
+func parseHop(s string) (netip.Addr, bool) {
+	s = strings.TrimSpace(s)
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap(), ap.Addr().Zone() == ""
 	}
-	if len(hops) == 0 {
+	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" {
 		return netip.Addr{}, false
 	}
-	for i := len(hops) - 1; i >= 0; i-- {
-		if !trustedAddr(hops[i], trusted) {
-			return hops[i], true
-		}
+	return a.Unmap(), true
+}
+
+// forwardedClient returns the client a trusted proxy reported in its
+// X-Forwarded-For headers. The elements are read from the right: trusted
+// proxies are skipped and the first other element is the client, whatever
+// stands to its left (written by the client, so forgeable). If that element
+// is not an IP address (an empty one included), the client is
+// InvalidXFFAddr (valid false). When every hop is a trusted proxy, the
+// left-most one. present is false when there is no X-Forwarded-For header.
+func forwardedClient(xff []string, trusted []netip.Prefix) (client netip.Addr, valid, present bool) {
+	if len(xff) == 0 {
+		return netip.Addr{}, false, false
 	}
-	return hops[0], true
+	var elems []string
+	for _, h := range xff {
+		elems = append(elems, strings.Split(h, ",")...)
+	}
+	var left netip.Addr
+	for i := len(elems) - 1; i >= 0; i-- {
+		a, ok := parseHop(elems[i]) // an empty element fails too
+		if !ok {
+			return InvalidXFFAddr, false, true
+		}
+		if !trustedAddr(a, trusted) {
+			return a, true, true
+		}
+		left = a
+	}
+	if !left.IsValid() {
+		return InvalidXFFAddr, false, true
+	}
+	return left, true, true
+}
+
+// ProxyOptions configures ProxyHeaders.
+type ProxyOptions struct {
+	// Trusted are the reverse proxies whose X-Forwarded-* headers count.
+	Trusted []netip.Prefix
+	// Plain serves the requests a trusted proxy marks with
+	// "X-Forwarded-Proto: http" (the outer site's port 80): only the
+	// Thunderbird autoconfig paths, everything else redirected to HTTPS.
+	// nil serves them like any other request.
+	Plain http.Handler
+	// Logf reports header problems (once each); defaults to log.Printf.
+	Logf func(format string, args ...any)
 }
 
 // ProxyHeaders is the proxy-mode front of the panel (the panel listens on
 // plain HTTP behind a reverse proxy such as nginx). For a request whose TCP
-// peer is in trusted it replaces RemoteAddr with the client named in
+// peer is trusted it replaces RemoteAddr with the client named in
 // X-Forwarded-For (see forwardedClient), so every user of the client
-// address (the guard's login and API buckets, logs) sees the real client.
-// From any other peer the headers are ignored. A malformed header keeps the
-// peer address. The panel's cookies are always Secure and its redirects
-// relative, so X-Forwarded-Proto needs no handling: the outer site is
-// HTTPS.
-func ProxyHeaders(next http.Handler, trusted []netip.Prefix) http.Handler {
+// address (the guard's login and API buckets, logs) sees the real client;
+// a malformed header never falls back to the proxy's own address. A
+// request a trusted proxy received over plain HTTP (X-Forwarded-Proto:
+// http) goes to o.Plain. From any other peer the headers are ignored. The
+// panel's cookies are always Secure: the outer site is HTTPS.
+func ProxyHeaders(next http.Handler, o ProxyOptions) http.Handler {
+	logf := o.Logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	var noXFF, badXFF sync.Once
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, err := netip.ParseAddrPort(r.RemoteAddr)
-		if err == nil && trustedAddr(peer.Addr(), trusted) {
-			if c, ok := forwardedClient(r.Header.Values("X-Forwarded-For"), trusted); ok {
-				r2 := r.Clone(r.Context())
-				r2.RemoteAddr = netip.AddrPortFrom(c, peer.Port()).String()
-				r = r2
+		if err != nil || !trustedAddr(peer.Addr(), o.Trusted) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		c, valid, present := forwardedClient(r.Header.Values("X-Forwarded-For"), o.Trusted)
+		switch {
+		case !present:
+			noXFF.Do(func() {
+				logf("proxy: a request from the trusted proxy %s has no X-Forwarded-For; such requests count as the proxy itself (set proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for)", peer.Addr())
+			})
+		default:
+			if !valid {
+				badXFF.Do(func() {
+					logf("proxy: malformed X-Forwarded-For via %s; such requests share the client address %s (invalid-xff)", peer.Addr(), InvalidXFFAddr)
+				})
 			}
+			r = r.Clone(r.Context())
+			r.RemoteAddr = netip.AddrPortFrom(c, peer.Port()).String()
+		}
+		if o.Plain != nil && forwardedProto(r.Header.Values("X-Forwarded-Proto")) == "http" {
+			o.Plain.ServeHTTP(w, r)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// forwardedProto is the scheme the nearest proxy reported (the last
+// element), lowercased; "" when absent.
+func forwardedProto(vals []string) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	parts := strings.Split(vals[len(vals)-1], ",")
+	return strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
 }
 
 // ProxyConfig is set when the panel runs behind a reverse proxy (proxy
@@ -191,6 +266,22 @@ func (s *Server) handleProxyCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := strings.TrimSpace(r.PostForm.Get("token_id"))
+	if v == "" && r.PostForm.Get("clear") != "1" {
+		// Another super admin's token is not in this admin's list, so the
+		// form shows "none": keep it unless "clear" is ticked.
+		cur, err := s.store.GetSetting(ProxyCertTokenSetting)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.serverError(w, r, err)
+			return
+		}
+		if id, err := strconv.ParseInt(strings.TrimSpace(cur), 10, 64); err == nil {
+			a, _ := adminFrom(r)
+			if _, err := s.store.CFTokenSealed(id, a.ID); errors.Is(err, store.ErrNotFound) {
+				redirect(w, r, "/settings?saved=1")
+				return
+			}
+		}
+	}
 	if v != "" {
 		id, err := strconv.ParseInt(v, 10, 64)
 		if err == nil {

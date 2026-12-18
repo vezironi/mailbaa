@@ -130,3 +130,29 @@ func TestProxyCertWarning(t *testing.T) {
 	}
 	expectStatus(t, plain.post(s, "/settings/proxy-cert", url.Values{"token_id": {""}}), http.StatusNotFound, "proxy-cert outside proxy mode")
 }
+
+// Another super admin's chosen token is not in this admin's list (the form
+// shows "none"): saving keeps it; only the explicit "clear" removes it.
+func TestProxyCertOtherAdminsTokenKept(t *testing.T) {
+	changed := 0
+	e := newProxyEnv(t, &changed)
+	if _, err := e.st.CreateAdmin("admin2", "password123", "super", nil); err != nil {
+		t.Fatal(err)
+	}
+	s1 := e.loginAs("admin")
+	id := e.addToken(s1, "cf-super", superToken)
+	expectStatus(t, e.post(s1, "/settings/proxy-cert", url.Values{"token_id": {strconv.FormatInt(id, 10)}}), http.StatusSeeOther, "choose")
+	s2 := e.loginAs("admin2")
+	page := expectStatus(t, e.get("/settings", s2.c), http.StatusOK, "settings as admin2")
+	if !strings.Contains(page, `name="clear"`) {
+		t.Fatalf("no clear checkbox:\n%s", page)
+	}
+	expectStatus(t, e.post(s2, "/settings/proxy-cert", url.Values{"token_id": {""}}), http.StatusSeeOther, "save none")
+	if tok, err := ProxyCertToken(e.st, e.key); err != nil || tok != superToken {
+		t.Fatalf("token after a plain save: %q, %v", tok, err)
+	}
+	expectStatus(t, e.post(s2, "/settings/proxy-cert", url.Values{"token_id": {""}, "clear": {"1"}}), http.StatusSeeOther, "clear")
+	if _, err := ProxyCertToken(e.st, e.key); !errors.Is(err, ErrNoProxyCertToken) {
+		t.Fatalf("after clear: %v", err)
+	}
+}
