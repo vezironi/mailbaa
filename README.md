@@ -484,9 +484,21 @@ bloğunu bu adları içeren bir sertifikayla çoğaltın.
 `$remote_addr` da olur); nginx ile panel arasında başka bir proxy varsa onu
 `MAILBAA_TRUSTED_PROXY`'ye ekleyin.
 
-Panel adı Cloudflare proxy'sinin (turuncu bulut) arkasındaysa nginx'in
-gördüğü adres Cloudflare'inkidir. nginx'te gerçek istemciyi geri alın
-(Cloudflare'in güncel IP aralıklarının tamamını yazın):
+**Cloudflare proxy'si (turuncu bulut).** Sunucu adı (`MAILBAA_HOSTNAME`)
+her zaman **yalnızca DNS** (gri bulut) kalmalıdır: MX kayıtları bu ada
+yönlenir, IMAP/SMTP istemcileri bu adla bağlanır ve Cloudflare'in proxy'si
+posta portlarını (25, 465, 587, 143, 993) taşımaz. Paneli yine de
+Cloudflare'in arkasına almak isterseniz ayrı bir ad kullanın (ör.
+`panel.example.com`); bu kurulum **desteklenmez** ve yalnızca dıştaki nginx o
+adı da (kendi sertifikasıyla) sunuyorsa çalışır. Cloudflare'de SSL/TLS modu
+**Full (strict)** olmalı, **Flexible değil**: Flexible'da Cloudflare nginx'e
+düz HTTP ile bağlanır, panel bu istekleri `https://`'e yönlendirir ve sonsuz
+yönlendirme döngüsü oluşur (trafik de Cloudflare ile sunucu arasında
+şifresiz gider).
+
+Böyle ayrı bir panel adı Cloudflare'in arkasındaysa nginx'in gördüğü adres
+Cloudflare'inkidir. nginx'te gerçek istemciyi geri alın (Cloudflare'in güncel
+IP aralıklarının tamamını yazın):
 
 ```nginx
 # http { ... } içinde
