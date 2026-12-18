@@ -7,6 +7,8 @@ import (
 	"log"
 	"strings"
 
+	"mailbaa/internal/addr"
+
 	"golang.org/x/net/idna"
 	"modernc.org/sqlite"
 )
@@ -38,35 +40,9 @@ type Domain struct {
 }
 
 // NormalizeDomain trims, lowercases, drops a trailing dot and converts to
-// punycode. It returns the ASCII and Unicode forms.
+// punycode. It returns the ASCII and Unicode forms (see addr.NormalizeDomain).
 func NormalizeDomain(in string) (ascii, unicode string, err error) {
-	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(in)), ".")
-	if s == "" || !strings.Contains(s, ".") {
-		return "", "", ErrInvalidDomain
-	}
-	ascii, err = idna.Lookup.ToASCII(s)
-	if err != nil || ascii == "" || !strings.Contains(ascii, ".") {
-		return "", "", ErrInvalidDomain
-	}
-	ascii = strings.ToLower(ascii)
-	for _, label := range strings.Split(ascii, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", "", ErrInvalidDomain
-		}
-		for _, r := range label {
-			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
-				return "", "", ErrInvalidDomain
-			}
-		}
-	}
-	if len(ascii) > 253 {
-		return "", "", ErrInvalidDomain
-	}
-	unicode, err = idna.Lookup.ToUnicode(ascii)
-	if err != nil {
-		unicode = ascii
-	}
-	return ascii, unicode, nil
+	return addr.NormalizeDomain(in)
 }
 
 const domainCols = `id, name, active, max_mailboxes, max_total_quota, max_mailbox_quota, default_quota, send_limit_per_hour`

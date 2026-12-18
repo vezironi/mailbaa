@@ -2,6 +2,16 @@
 # Required at run time: MAILBAA_HOSTNAME (e.g. in .env; the entrypoints
 # refuse to start without it). MAILBAA_ACME defaults to true;
 # set MAILBAA_ACME=false for local/dev/e2e (self-signed certificate only).
+#
+# Internal network "mailbaa": fixed subnet MAILBAA_SUBNET (default
+# 172.31.250.0/24) with static addresses, used only for internal service
+# permissions (never for relaying: port 25 has no permit_mynetworks):
+#   dovecot .10   panel .20   postfix .30   rspamd .40
+# The other services get dynamic addresses. To move the network set BOTH
+# MAILBAA_SUBNET (CIDR, a /24) and MAILBAA_IP_PREFIX (its first three
+# octets), e.g. 10.88.7.0/24 and 10.88.7.
+# mailbaa-agent listens on :8700 in the postfix and dovecot containers; it is
+# never published and needs the token in the mb-agent volume.
 name: mailbaa
 
 x-common: &common
@@ -42,11 +52,18 @@ services:
       # Panel-only DB (admins, sessions, DKIM private keys, API tokens).
       # Mounted by no other service.
       - mb-panel:/data/panel
+      # mailbaa-agent token (created by the panel; read-only elsewhere).
+      - mb-agent:/data/agent
+    networks:
+      mailbaa:
+        ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.250}.20
     mem_limit: 128m
 
   postfix:
     <<: *common
-    build: docker/postfix
+    build:
+      context: .
+      dockerfile: docker/postfix/Dockerfile
     image: mailbaa/postfix:dev
     environment:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
@@ -65,12 +82,18 @@ services:
       - mb-db:/data/db
       - mb-certs:/data/certs:ro
       - mb-postfix:/var/spool/postfix
+      - mb-agent:/data/agent:ro
+    networks:
+      mailbaa:
+        ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.250}.30
     depends_on: [panel, dovecot, rspamd]
     mem_limit: 128m
 
   dovecot:
     <<: *common
-    build: docker/dovecot
+    build:
+      context: .
+      dockerfile: docker/dovecot/Dockerfile
     image: mailbaa/dovecot:dev
     environment:
       MAILBAA_HOSTNAME: ${MAILBAA_HOSTNAME:-}
@@ -83,6 +106,10 @@ services:
       - mb-db:/data/db
       - mb-certs:/data/certs:ro
       - mb-vmail:/var/vmail
+      - mb-agent:/data/agent:ro
+    networks:
+      mailbaa:
+        ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.250}.10
     depends_on: [panel]
     mem_limit: 192m
 
@@ -95,6 +122,9 @@ services:
     volumes:
       - mb-dkim:/data/dkim:ro
       - mb-rspamd:/var/lib/rspamd
+    networks:
+      mailbaa:
+        ipv4_address: ${MAILBAA_IP_PREFIX:-172.31.250}.40
     depends_on: [redis, unbound]
     mem_limit: 384m
 
@@ -104,15 +134,24 @@ services:
     command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "300", "10", "--appendonly", "no"]
     volumes:
       - mb-redis:/data
+    networks: [mailbaa]
     mem_limit: 96m
 
   unbound:
     <<: *common
     build: docker/unbound
     image: mailbaa/unbound:dev
+    networks: [mailbaa]
     mem_limit: 64m
 
+networks:
+  mailbaa:
+    ipam:
+      config:
+        - subnet: ${MAILBAA_SUBNET:-172.31.250.0/24}
+
 volumes:
+  mb-agent:
   mb-db:
   mb-panel:
   mb-dkim:

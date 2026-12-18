@@ -2,15 +2,19 @@
 // databases.
 package store
 
-import "errors"
+import (
+	"errors"
+
+	"mailbaa/internal/addr"
+)
 
 var (
 	ErrNotFound       = errors.New("not found")
 	ErrExists         = errors.New("already exists")
-	ErrInvalidDomain  = errors.New("invalid domain")
+	ErrInvalidDomain  = addr.ErrInvalidDomain
 	ErrDomainNotEmpty = errors.New("domain still has mailboxes")
 	ErrLimitExceeded  = errors.New("limit exceeded")
-	ErrInvalidAddress = errors.New("invalid address")
+	ErrInvalidAddress = addr.ErrInvalidAddress
 	ErrInvalidRole    = errors.New("invalid role")
 	ErrInvalidName    = errors.New("invalid username")
 )

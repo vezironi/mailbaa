@@ -143,6 +143,8 @@ aynı bölümde **DKIM anahtarı oluştur** düğmesi görünür.
 | `MAILBAA_ACME_EMAIL` | boş | Let's Encrypt hesabı için iletişim e-postası (isteğe bağlı). |
 | `MAILBAA_PUBLIC_IP` | boş | Sunucunun genel IP adres(ler)i, virgül ya da boşlukla ayrılmış. Ayarlar sayfasında kaydedilene kadar kullanılır. |
 | `MAILBAA_DNS_SERVER` | boş | DNS kontrolünde, DKIM aktifleştirmede ve otomatik ayar sertifikalarında kullanılacak DNS sunucusu, ör. `1.1.1.1` ya da `1.1.1.1:53`. Boşsa sistemin DNS'i kullanılır. |
+| `MAILBAA_SUBNET` | `172.31.250.0/24` | İç compose ağının alt ağı (/24). Sabit adresler: Dovecot `.10`, panel `.20`, Postfix `.30`, Rspamd `.40`. Değiştirirseniz `MAILBAA_IP_PREFIX`'i de aynı ağa göre ayarlayın. |
+| `MAILBAA_IP_PREFIX` | `172.31.250` | `MAILBAA_SUBNET`'in ilk üç sekizlisi (sabit adresler bundan türetilir). |
 
 ## Veri ve yedek
 

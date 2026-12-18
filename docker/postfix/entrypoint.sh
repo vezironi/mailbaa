@@ -1,6 +1,7 @@
 #!/bin/bash
 # Postfix entrypoint: sets myhostname, waits for the panel's certificate,
-# runs Postfix in the foreground and reloads it when /data/certs changes.
+# runs Postfix in the foreground and reloads it when /data/certs changes;
+# also starts mailbaa-agent and copies the mail log to stdout.
 set -eu
 
 : "${MAILBAA_HOSTNAME:?MAILBAA_HOSTNAME is required}"
@@ -32,6 +33,24 @@ watch_certs() {
 	done
 }
 watch_certs &
+
+# mailbaa-agent: the panel's window into this container (internal/agent).
+# Restarted if it exits; the token comes from the panel (/data/agent/token).
+run_agent() {
+	while true; do
+		rc=0
+		/usr/local/bin/mailbaa-agent -role postfix -listen :8700 -token-file /data/agent/token || rc=$?
+		echo "postfix: mailbaa-agent exited (status $rc); restarting in 5s" >&2
+		sleep 5
+	done
+}
+run_agent &
+
+# The daemon logs to a file (served and rotated by the agent); copy it to
+# stdout too so `docker compose logs` keeps working. -F follows rotation.
+mkdir -p /var/log/postfix
+touch /var/log/postfix/postfix.log
+tail -n 0 -F /var/log/postfix/postfix.log 2>/dev/null &
 
 trap 'postfix stop; exit 0' TERM INT
 postfix start-fg &

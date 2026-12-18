@@ -33,11 +33,19 @@ chmod 0700 /data/panel
 [ -e "$PANEL_DB" ] || install -m 0600 -o 5002 -g 5002 /dev/null "$PANEL_DB"
 find /data/panel -type f -exec chmod 0600 {} +
 
+# mailbaa-agent token (written by the panel on first start, read by the
+# agents in the Postfix/Dovecot containers, which mount this volume
+# read-only). setgid so the file gets group 5001; 0640.
+mkdir -p /data/agent
+chown 5002:5001 /data/agent
+chmod 2750 /data/agent
+find /data/agent -type f -exec chown 5002:5001 {} + -exec chmod 0640 {} +
+
 if [ "$#" -gt 0 ]; then
 	exec /usr/local/bin/mailbaa "$@"
 fi
 
-set -- serve -db "$DB" -panel-db "$PANEL_DB" -dkim-dir /data/dkim -certs-dir /data/certs \
+set -- serve -db "$DB" -panel-db "$PANEL_DB" -dkim-dir /data/dkim -certs-dir /data/certs -agent-token /data/agent/token \
 	-http :80 -https :443 -hostname "$MAILBAA_HOSTNAME" -acme="$MAILBAA_ACME"
 [ -n "$MAILBAA_ACME_EMAIL" ] && set -- "$@" -acme-email "$MAILBAA_ACME_EMAIL"
 exec /usr/local/bin/mailbaa "$@"

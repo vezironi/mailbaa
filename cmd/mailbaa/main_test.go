@@ -283,3 +283,79 @@ func TestPrepareWarnsOnCFAPIBaseOverride(t *testing.T) {
 		t.Fatalf("no override warning:\n%s", out.String())
 	}
 }
+
+func TestPrepareCreatesAgentToken(t *testing.T) {
+	dir := t.TempDir()
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com",
+		AgentTokenPath: filepath.Join(dir, "agent", "token")}
+	_, _, closeFn, err := prepare(cfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFn()
+	b, err := os.ReadFile(cfg.AgentTokenPath)
+	if err != nil {
+		t.Fatalf("agent token not created: %v", err)
+	}
+	if tok := strings.TrimSpace(string(b)); len(tok) != 64 {
+		t.Fatalf("token %q", tok)
+	}
+	_, _, closeFn, err = prepare(cfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFn()
+	if b2, _ := os.ReadFile(cfg.AgentTokenPath); string(b2) != string(b) {
+		t.Fatal("token regenerated on second start")
+	}
+}
+
+func TestAgentPing(t *testing.T) {
+	dir := t.TempDir()
+	tokFile := filepath.Join(dir, "token")
+	tok := strings.Repeat("ab", 32)
+	os.WriteFile(tokFile, []byte(tok+"\n"), 0o640)
+	var gotAuth, gotPath string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
+		if gotAuth != "Bearer "+tok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte("[]"))
+	}))
+	defer ts.Close()
+	var out bytes.Buffer
+	if code := run([]string{"agent-ping", "-role", "postfix", "-url", ts.URL, "-token-file", tokFile}, nil, &out); code != 0 {
+		t.Fatalf("code %d: %s", code, out.String())
+	}
+	if strings.TrimSpace(out.String()) != "200" || gotPath != "/queue" {
+		t.Fatalf("out %q path %q", out.String(), gotPath)
+	}
+	out.Reset()
+	if code := run([]string{"agent-ping", "-role", "dovecot", "-url", ts.URL, "-no-token"}, nil, &out); code != 0 {
+		t.Fatalf("code %d: %s", code, out.String())
+	}
+	if strings.TrimSpace(out.String()) != "401" || gotAuth != "" || gotPath != "/quota" {
+		t.Fatalf("no-token: out %q auth %q path %q", out.String(), gotAuth, gotPath)
+	}
+	out.Reset()
+	if code := run([]string{"agent-ping", "-role", "postfix", "-url", ts.URL, "-token-file", tokFile, "-path", "/logs?lines=5", "-body"}, nil, &out); code != 0 {
+		t.Fatalf("code %d: %s", code, out.String())
+	}
+	if out.String() != "200\n[]" || gotPath != "/logs" {
+		t.Fatalf("-path -body: out %q path %q", out.String(), gotPath)
+	}
+	out.Reset()
+	if code := run([]string{"agent-ping", "-role", "postfix", "-path", "logs"}, nil, &out); code != 2 {
+		t.Fatalf("relative -path code %d", code)
+	}
+	out.Reset()
+	if code := run([]string{"agent-ping", "-role", "rspamd"}, nil, &out); code != 2 {
+		t.Fatalf("bad role code %d", code)
+	}
+	out.Reset()
+	if code := run([]string{"agent-ping", "-role", "postfix", "-url", "http://127.0.0.1:1", "-no-token"}, nil, &out); code != 1 {
+		t.Fatalf("unreachable code %d: %s", code, out.String())
+	}
+}

@@ -3,9 +3,8 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"regexp"
-	"strings"
 
+	"mailbaa/internal/addr"
 	"mailbaa/internal/passwd"
 )
 
@@ -18,31 +17,11 @@ type Mailbox struct {
 	Active             bool
 }
 
-var localPartRe = regexp.MustCompile(`^[a-z0-9._+-]{1,64}$`)
-
-func normalizeLocal(in string) (string, error) {
-	lp := strings.ToLower(strings.TrimSpace(in))
-	if !localPartRe.MatchString(lp) || lp[0] == '.' || lp[len(lp)-1] == '.' {
-		return "", ErrInvalidAddress
-	}
-	return lp, nil
-}
+func normalizeLocal(in string) (string, error) { return addr.NormalizeLocal(in) }
 
 // ParseAddress splits and normalizes "local@domain": the local part is
 // lowercased and validated, the domain is converted to punycode.
-func ParseAddress(in string) (local, domain string, err error) {
-	parts := strings.Split(strings.TrimSpace(in), "@")
-	if len(parts) != 2 {
-		return "", "", ErrInvalidAddress
-	}
-	if local, err = normalizeLocal(parts[0]); err != nil {
-		return "", "", err
-	}
-	if domain, _, err = NormalizeDomain(parts[1]); err != nil {
-		return "", "", ErrInvalidAddress
-	}
-	return local, domain, nil
-}
+func ParseAddress(in string) (local, domain string, err error) { return addr.ParseAddress(in) }
 
 const mailboxSelect = `SELECT m.id, m.domain_id, m.local_part, m.local_part || '@' || d.name,
 	COALESCE(m.display_name, ''), m.quota, m.active

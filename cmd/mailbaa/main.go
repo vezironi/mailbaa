@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"mailbaa/internal/agent"
 	"mailbaa/internal/db"
 	"mailbaa/internal/dkim"
 	"mailbaa/internal/dnscheck"
@@ -49,6 +50,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) int {
 		return runAdminCreate(args[2:], stdin, stdout)
 	case "serve":
 		return runServe(args[1:], stdout)
+	case "agent-ping":
+		// Hidden: used by the e2e test (the panel image has no curl).
+		return runAgentPing(args[1:], stdout)
 	default:
 		fmt.Fprintf(stdout, "unknown command %q\n", args[0])
 		return 2
@@ -59,6 +63,7 @@ const (
 	defaultDB        = "/data/db/mailbaa.db"
 	defaultPanelDB   = "/data/panel/panel.db"
 	defaultSecretKey = "/data/panel/secret.key"
+	defaultAgentTok  = "/data/agent/token"
 )
 
 // openStore opens and migrates the mail DB and the panel-only DB. The panel
@@ -166,6 +171,9 @@ type serveConfig struct {
 	DBPath, PanelDBPath string
 	DKIMDir, CertsDir   string
 	SecretKeyPath       string
+	// AgentTokenPath is the shared mailbaa-agent token, created when
+	// missing; empty skips it.
+	AgentTokenPath      string
 	HTTPAddr, HTTPSAddr string
 	Hostname            string
 	ACME, ACMEStaging   bool
@@ -198,6 +206,11 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	secretKey, err := secret.LoadOrCreateKey(cfg.SecretKeyPath)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("secret key: %w", err)
+	}
+	if cfg.AgentTokenPath != "" {
+		if err := agent.EnsureToken(cfg.AgentTokenPath); err != nil {
+			return nil, nil, nil, fmt.Errorf("agent token: %w", err)
+		}
 	}
 	st, closeDBs, err := openStore(cfg.DBPath, cfg.PanelDBPath)
 	if err != nil {
@@ -314,6 +327,7 @@ func runServe(args []string, stdout io.Writer) int {
 	fs.StringVar(&cfg.DBPath, "db", defaultDB, "mail database path (shared with Postfix/Dovecot)")
 	fs.StringVar(&cfg.PanelDBPath, "panel-db", defaultPanelDB, "panel-only database path")
 	fs.StringVar(&cfg.SecretKeyPath, "secret-key", defaultSecretKey, "AES-256 key file for stored API tokens (created on first start)")
+	fs.StringVar(&cfg.AgentTokenPath, "agent-token", defaultAgentTok, "mailbaa-agent bearer token file (created on first start; empty = none)")
 	fs.StringVar(&cfg.DKIMDir, "dkim-dir", "/data/dkim", "DKIM key directory")
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
@@ -417,4 +431,61 @@ func runServe(args []string, stdout io.Writer) int {
 		}
 	}
 	return code
+}
+
+// runAgentPing sends one GET to a mailbaa-agent (/queue for postfix,
+// /quota for dovecot, or -path) and prints the HTTP status code, then with
+// -body the response body. It exits 0 when the
+// agent answered (whatever the status), 1 when it could not be reached.
+func runAgentPing(args []string, stdout io.Writer) int {
+	fs := flag.NewFlagSet("agent-ping", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	role := fs.String("role", "", "postfix or dovecot")
+	base := fs.String("url", "", "agent base URL (default http://<role>:8700)")
+	tokenFile := fs.String("token-file", defaultAgentTok, "agent token file")
+	noToken := fs.Bool("no-token", false, "send no Authorization header")
+	pathFlag := fs.String("path", "", "request path and query (default /queue or /quota)")
+	showBody := fs.Bool("body", false, "print the response body after the status")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	path := map[string]string{"postfix": "/queue", "dovecot": "/quota"}[*role]
+	if path == "" {
+		fmt.Fprintln(stdout, "error: -role must be postfix or dovecot")
+		return 2
+	}
+	if *pathFlag != "" {
+		if !strings.HasPrefix(*pathFlag, "/") {
+			fmt.Fprintln(stdout, "error: -path must start with /")
+			return 2
+		}
+		path = *pathFlag
+	}
+	if *base == "" {
+		*base = "http://" + *role + ":8700"
+	}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(*base, "/")+path, nil)
+	if err != nil {
+		fmt.Fprintln(stdout, "error:", err)
+		return 2
+	}
+	if !*noToken {
+		tok, err := agent.ReadToken(*tokenFile)
+		if err != nil {
+			fmt.Fprintln(stdout, "error:", err)
+			return 1
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := (&http.Client{Timeout: agent.ClientTimeout}).Do(req)
+	if err != nil {
+		fmt.Fprintln(stdout, "error:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	fmt.Fprintln(stdout, resp.StatusCode)
+	if *showBody {
+		io.Copy(stdout, io.LimitReader(resp.Body, 1<<20))
+	}
+	return 0
 }

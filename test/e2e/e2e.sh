@@ -16,6 +16,9 @@ cd "$(dirname "$0")/../.."
 export MSYS_NO_PATHCONV=1
 
 PROJECT=mailbaa-e2e
+# Keep the internal network off the default 172.31.250.0/24 so the test can
+# run next to a real stack on the same Docker host.
+export MAILBAA_SUBNET=172.31.249.0/24 MAILBAA_IP_PREFIX=172.31.249
 DC=(docker compose -p "$PROJECT" -f docker-compose.yml -f test/e2e/docker-compose.test.yml)
 RUN_ID="$(date +%s)-$$"
 
@@ -242,6 +245,28 @@ if grep -qE '^CREATE TABLE (admins|admin_domains|sessions|settings|dkim_keys|cf_
 	fail "shared mail DB still holds panel tables" "$schema"
 fi
 pass "postfix/dovecot/rspamd: no /data/panel; panel: $perm"
+
+# ---------------------------------------------------------------------------
+step "1c. mailbaa-agent: token required, internal network only"
+perm="$("${DC[@]}" exec -T panel stat -c '%a %u:%g' /data/agent/token 2>&1)" || fail "stat /data/agent/token" "$perm"
+[ "$perm" = "640 5002:5001" ] || fail "/data/agent/token is $perm, want 640 5002:5001"
+for role in postfix dovecot; do
+	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" 2>&1)" || fail "agent-ping $role" "$out"
+	[ "$out" = 200 ] || fail "$role agent with token: $out, want 200"
+	out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role "$role" -no-token 2>&1)" || fail "agent-ping $role -no-token" "$out"
+	[ "$out" = 401 ] || fail "$role agent without token: $out, want 401"
+	"${DC[@]}" exec -T "$role" sh -c 'touch /data/agent/x' >/dev/null 2>&1 && fail "$role can write /data/agent"
+done
+"${DC[@]}" exec -T rspamd sh -c 'test ! -e /data/agent' || fail "rspamd sees /data/agent"
+if docker compose -f docker-compose.yml config 2>/dev/null | grep -q 8700; then
+	fail "port 8700 appears in the base compose config (must never be published)"
+fi
+for pair in panel:20 dovecot:10 postfix:30 rspamd:40; do
+	svc="${pair%%:*}"
+	ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q "$svc")")"
+	[ "$ip" = "172.31.249.${pair##*:}" ] || fail "$svc has IP $ip, want 172.31.249.${pair##*:}"
+done
+pass "token 640 5002:5001; postfix/dovecot agents: 200 with token, 401 without; static IPs"
 
 # ---------------------------------------------------------------------------
 step "2. authenticated submission on 587 (ali -> veli)"
@@ -546,5 +571,26 @@ for tok in "$CF_TOKEN" "$CF_BAD_TOKEN"; do
 	if grep -qF "$tok" <<<"$logs"; then fail "a Cloudflare token appears in the panel/cfmock log"; fi
 done
 pass "panel has panel.db + secret.key; postfix/dovecot/rspamd: no /data/panel; no token in panel/cfmock logs"
+
+# ---------------------------------------------------------------------------
+step "16. agent: real postqueue/doveadm/log output"
+out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role postfix -path /queue -body 2>&1)" || fail "agent /queue" "$out"
+[ "$(head -n 1 <<<"$out")" = 200 ] || fail "/queue" "$out"
+tail -n +2 <<<"$out" | t jq -e 'type == "array"' >/dev/null || fail "/queue is not a JSON array" "$out"
+out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role dovecot -path /quota -body 2>&1)" || fail "agent /quota" "$out"
+[ "$(head -n 1 <<<"$out")" = 200 ] || fail "/quota" "$out"
+tail -n +2 <<<"$out" | t jq -e 'any(.[]; .address == "veli@ornek.test" and .bytes > 0)' >/dev/null ||
+	fail "/quota has no veli@ornek.test with bytes > 0" "$out"
+echo "quota: $(tail -n +2 <<<"$out")"
+out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role postfix -path '/logs?lines=50&grep=STATUS%3DSENT' -body 2>&1)" ||
+	fail "agent postfix /logs" "$out"
+tail -n +2 <<<"$out" | t jq -e 'length > 0 and all(.[]; ascii_downcase | contains("status=sent"))' >/dev/null ||
+	fail "postfix /logs grep status=sent" "$out"
+out="$("${DC[@]}" exec -T panel mailbaa agent-ping -role dovecot -path '/logs?lines=20' -body 2>&1)" || fail "agent dovecot /logs" "$out"
+tail -n +2 <<<"$out" | t jq -e 'length > 0' >/dev/null || fail "dovecot /logs is empty" "$out"
+logs="$("${DC[@]}" logs --no-color postfix dovecot 2>&1)"
+grep -q 'postfix/smtpd' <<<"$logs" || fail "postfix log no longer reaches docker logs" "$(tail -n 20 <<<"$logs")"
+grep -q 'dovecot-1 .*imap-login: ' <<<"$logs" || fail "dovecot log no longer reaches docker logs" "$(tail -n 20 <<<"$logs")"
+pass "queue array; quota veli > 0 bytes; postfix status=sent lines; dovecot log; docker logs still fed"
 
 echo "ALL PASSED"

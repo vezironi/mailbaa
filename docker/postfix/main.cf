@@ -14,7 +14,10 @@ smtputf8_enable = yes
 message_size_limit = 52428800
 mailbox_size_limit = 0
 recipient_delimiter = +
-maillog_file = /dev/stdout
+# postlogd writes here; mailbaa-agent serves it to the panel (/logs) and
+# rotates it at 20 MB (keeps .1 and .2). entrypoint.sh copies it to stdout
+# (tail -F) so `docker compose logs postfix` still shows it.
+maillog_file = /var/log/postfix/postfix.log
 alias_maps =
 alias_database =
 local_recipient_maps =
