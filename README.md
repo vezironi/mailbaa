@@ -273,13 +273,24 @@ görmek için compose ağında IPv6'yı açın ya da Docker ayarında
 (`/etc/docker/daemon.json`) `"userland-proxy": false` kullanıp Docker'ı yeniden
 başlatın.
 
+Panel girişleri için de aynısı geçerlidir: ağ geçidinden gelen `/login`
+denemeleri **yönetici hesabına** göre (15 dakikada 10 farklı yanlış şifre →
+15 dakika, tekrarda iki kat), `/me` denemeleri **posta hesabına** göre sayılır.
+`/me` denemeleri posta girişleriyle aynı sayaca girer: ağ geçidi üzerinden
+posta tarafında engellenen bir hesap `/me`'ye de giremez, `/me`'de yanlış
+şifre deneyen de posta girişini kilitler. Deneme, şifre kontrol edilmeden önce
+ayrılır; aynı anda gönderilen istekler eşiği aşamaz. Bu hesap engelleri
+yalnızca ağ geçidinden gelen girişleri etkiler: aynı hesap gerçek bir adresten
+girebilir. API anahtarları rastgele ve uzun olduğundan ağ geçidinde yalnızca
+yavaşlatılır.
+
 **Engeli kaldırma.** Süper yönetici **Güvenlik** sayfasından engelleri görür
 ve kaldırır. Kendi adresiniz engellendiyse ve panele giremiyorsanız sunucuda:
 
 ```sh
 docker compose exec panel mailbaa guard list
 docker compose exec panel mailbaa guard unblock 203.0.113.7   # adres (IPv6: /64)
-docker compose exec panel mailbaa guard unblock ali@example.com  # ağ geçidi hesap engeli
+docker compose exec panel mailbaa guard unblock ali@example.com  # ağ geçidi hesap engeli (posta, /me ya da yönetici adı)
 docker compose exec panel mailbaa guard unblock all
 ```
 

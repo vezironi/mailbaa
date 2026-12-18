@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mailbaa/internal/authz"
+	"mailbaa/internal/guard"
 	"mailbaa/internal/store"
 )
 
@@ -203,13 +204,13 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	tk, ok := s.reserveLogin(w, r)
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	tk, ok := s.reserveAccountLogin(w, r, guard.PanelUser, r.PostFormValue("username"), r.PostFormValue("password"))
 	if !ok {
 		return
 	}
 	failed := false
 	defer func() { tk.Done(failed) }()
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	c, err := r.Cookie(loginCSRFCookie)
 	if err != nil || c.Value == "" || !tokensEqual(c.Value, r.PostFormValue("csrf")) {
 		s.httpError(w, r, http.StatusForbidden, "error.forbidden")

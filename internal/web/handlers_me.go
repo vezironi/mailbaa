@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"mailbaa/internal/guard"
 	"mailbaa/internal/sieve"
 	"mailbaa/internal/store"
 )
@@ -167,16 +168,17 @@ func (s *Server) handleMeLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /me/login — mailbox address and password. Same guard as the admin
-// login (bucket "login" by client address; a "mail" block closes it too).
+// login (bucket "login" by client address; a "mail" block closes it too);
+// through the gateway also per mailbox, in the mail "gateway" bucket.
 // Admin credentials never work here: only mailboxes are looked up.
 func (s *Server) handleMeLogin(w http.ResponseWriter, r *http.Request) {
-	tk, ok := s.reserveLogin(w, r)
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	tk, ok := s.reserveAccountLogin(w, r, guard.Gateway, strings.TrimSpace(r.PostFormValue("address")), r.PostFormValue("password"))
 	if !ok {
 		return
 	}
 	failed := false
 	defer func() { tk.Done(failed) }()
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	c, err := r.Cookie(meLoginCSRFCookie)
 	if err != nil || c.Value == "" || !tokensEqual(c.Value, r.PostFormValue("csrf")) {
 		s.httpError(w, r, http.StatusForbidden, "error.forbidden")

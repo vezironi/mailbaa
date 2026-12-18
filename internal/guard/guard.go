@@ -17,7 +17,11 @@
 // the gateway are also counted per account (bucket Gateway, keyed on the
 // lowercased login; ruling R29): an account that sees 10 distinct wrong
 // passwords through the gateway in 10 minutes is refused through the
-// gateway, with the same escalation.
+// gateway, with the same escalation. Panel password logins through the
+// gateway are counted per account the same way (ReserveAccount): /me
+// logins in the Gateway bucket itself (so a mail-side block of a mailbox
+// also closes /me through the gateway, and the other way round), admin
+// logins in bucket PanelUser, keyed on the lowercased username.
 //
 // Mail failures are counted once per distinct (login, password hash): a
 // phone retrying a stale password does not lock out its whole office.
@@ -31,6 +35,9 @@ package guard
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
@@ -50,7 +57,13 @@ const (
 	Login   = "login"
 	API     = "api"
 	Gateway = "gateway" // mail failures through the gateway, keyed on the login
+	// PanelUser: admin password failures through the gateway, keyed on the
+	// lowercased username.
+	PanelUser = "panel_user"
 )
+
+// loginBucket reports whether bucket is keyed on a login, not an address.
+func loginBucket(bucket string) bool { return bucket == Gateway || bucket == PanelUser }
 
 // Policy is a bucket's threshold and block lengths.
 type Policy struct {
@@ -71,6 +84,8 @@ var Policies = map[string]Policy{
 	Gateway: {Threshold: 10, Window: 10 * time.Minute, Block: 30 * time.Minute, MaxBlock: 24 * time.Hour},
 	Login:   {Threshold: 10, Window: 15 * time.Minute, Block: 15 * time.Minute, MaxBlock: 24 * time.Hour, AlsoBlockedBy: []string{Mail}},
 	API:     {Threshold: 10, Window: 15 * time.Minute, Block: 15 * time.Minute, MaxBlock: 24 * time.Hour},
+	// PanelUser follows Login, per account.
+	PanelUser: {Threshold: 10, Window: 15 * time.Minute, Block: 15 * time.Minute, MaxBlock: 24 * time.Hour},
 }
 
 // MaxExemptDelay is the delay an exempt client over the threshold gets
@@ -168,6 +183,7 @@ type Guard struct {
 	version    uint64
 	gwSeen     time.Time // last mail failure through the gateway
 	policySeen time.Time // last authorized auth policy request
+	tagKey     []byte    // per-process key of SecretTag
 
 	wmu     sync.Mutex     // serializes store writes
 	written map[Key]uint64 // newest version written per key
@@ -180,6 +196,10 @@ func New(o Options) (*Guard, error) {
 		maxEntries: o.MaxEntries, maxGW: o.MaxGatewayLogins}
 	if g.logf == nil {
 		g.logf = log.Printf
+	}
+	g.tagKey = make([]byte, 32)
+	if _, err := rand.Read(g.tagKey); err != nil {
+		return nil, fmt.Errorf("guard: key: %w", err)
 	}
 	if g.maxEntries <= 0 {
 		g.maxEntries = DefaultMaxEntries
@@ -202,7 +222,7 @@ func New(o Options) (*Guard, error) {
 			r.Tags = make([]string, len(r.Failures))
 		}
 		g.entries[Key{r.Bucket, r.IP}] = &entry{Record: r, saved: true}
-		if r.Bucket == Gateway {
+		if loginBucket(r.Bucket) {
 			g.gwCount++
 		}
 	}
@@ -363,7 +383,7 @@ func (g *Guard) get(bucket, k string, create bool, now time.Time) *entry {
 	if e == nil && create {
 		e = &entry{Record: Record{Bucket: bucket, IP: k}}
 		g.entries[Key{bucket, k}] = e
-		if bucket == Gateway {
+		if loginBucket(bucket) {
 			g.gwCount++
 		}
 		if _, ok := g.deletes[Key{bucket, k}]; ok {
@@ -401,7 +421,7 @@ func (g *Guard) blockedLocked(bucket, k string, now time.Time) (time.Time, bool)
 func (g *Guard) Check(bucket, ip string, now time.Time) Decision {
 	pol, ok := Policies[bucket]
 	k, a, valid := clientKey(ip)
-	if !ok || !valid || bucket == Gateway {
+	if !ok || !valid || loginBucket(bucket) {
 		return Decision{}
 	}
 	g.mu.Lock()
@@ -457,7 +477,7 @@ func (g *Guard) CheckMail(remote, login string, now time.Time) Decision {
 func (g *Guard) Fail(bucket, ip string, now time.Time) {
 	pol, ok := Policies[bucket]
 	k, a, valid := clientKey(ip)
-	if !ok || !valid || bucket == Gateway {
+	if !ok || !valid || loginBucket(bucket) {
 		return
 	}
 	g.mu.Lock()
@@ -563,7 +583,7 @@ func (g *Guard) maintainLocked(now time.Time) {
 		}
 	}
 	if g.gwCount > g.maxGW {
-		g.evictLocked(now, func(k Key) bool { return k.Bucket == Gateway }, g.gwCount-g.maxGW*9/10)
+		g.evictLocked(now, func(k Key) bool { return loginBucket(k.Bucket) }, g.gwCount-g.maxGW*9/10)
 	}
 	if len(g.entries) > g.maxEntries {
 		g.evictLocked(now, func(Key) bool { return true }, len(g.entries)-g.maxEntries*9/10)
@@ -573,7 +593,7 @@ func (g *Guard) maintainLocked(now time.Time) {
 func (g *Guard) dropLocked(k Key, e *entry) {
 	delete(g.entries, k)
 	delete(g.dirty, k)
-	if k.Bucket == Gateway {
+	if loginBucket(k.Bucket) {
 		g.gwCount--
 	}
 	if e.saved {
@@ -695,9 +715,11 @@ type Ticket struct {
 	g      *Guard
 	bucket string
 	k      string
+	tag    string // credentials tag (account tickets)
 	at     time.Time
 	exempt bool
 	done   bool
+	acct   *Ticket // per-account attempt reserved with this one, or nil
 }
 
 // Reserve atomically claims an attempt for a client: it is refused while
@@ -707,11 +729,15 @@ type Ticket struct {
 func (g *Guard) Reserve(bucket, ip string, now time.Time) (*Ticket, bool) {
 	pol, ok := Policies[bucket]
 	k, a, valid := clientKey(ip)
-	if !ok || !valid || bucket == Gateway {
+	if !ok || !valid || loginBucket(bucket) {
 		return &Ticket{done: true}, true
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.reserveLocked(bucket, k, a, pol, now)
+}
+
+func (g *Guard) reserveLocked(bucket, k string, a netip.Addr, pol Policy, now time.Time) (*Ticket, bool) {
 	t := &Ticket{g: g, bucket: bucket, k: k, at: now}
 	if g.exemptLocked(a) {
 		t.exempt = true
@@ -731,6 +757,69 @@ func (g *Guard) Reserve(bucket, ip string, now time.Time) (*Ticket, bool) {
 	return t, true
 }
 
+// SecretTag is a short keyed hash of a submitted secret, for the tag of
+// ReserveAccount: repeats of the same wrong password count once. The key
+// lives only in this process, so stored tags reveal nothing offline.
+func (g *Guard) SecretTag(secret string) string {
+	m := hmac.New(sha256.New, g.tagKey)
+	m.Write([]byte(secret))
+	return hex.EncodeToString(m.Sum(nil)[:8])
+}
+
+// ReserveAccount is Reserve for a panel password login of login. When the
+// client is the gateway (and not allowlisted), it also reserves an attempt
+// for the account in acctBucket (Gateway for mailboxes, PanelUser for
+// admins), atomically with the client's: the account can be blocked
+// through the gateway even though the gateway address cannot. secretTag
+// (from SecretTag) makes repeats of the same password count once.
+func (g *Guard) ReserveAccount(bucket, ip, acctBucket, login, secretTag string, now time.Time) (*Ticket, bool) {
+	pol, ok := Policies[bucket]
+	k, a, valid := clientKey(ip)
+	if !ok || !valid || loginBucket(bucket) {
+		return &Ticket{done: true}, true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	t, ok := g.reserveLocked(bucket, k, a, pol, now)
+	if !ok {
+		return nil, false
+	}
+	lk := loginKey(login)
+	apol, aok := Policies[acctBucket]
+	if !aok || !loginBucket(acctBucket) || lk == "" || !g.isGatewayLocked(a) {
+		return t, true
+	}
+	refuse := func() (*Ticket, bool) {
+		if !t.exempt {
+			t.dropPendingLocked()
+		}
+		return nil, false
+	}
+	if _, blocked := g.blockedLocked(acctBucket, lk, now); blocked {
+		return refuse()
+	}
+	e := g.get(acctBucket, lk, true, now)
+	pruneLocked(e, apol, now)
+	tg := tag(secretTag)
+	known := false
+	for _, x := range e.Tags {
+		known = known || x == tg
+	}
+	// A password already counted does not count again: no slot needed.
+	if !known && len(e.Failures)+len(e.pending) >= apol.Threshold {
+		return refuse()
+	}
+	at := &Ticket{g: g, bucket: acctBucket, k: lk, tag: tg, at: now}
+	if !known {
+		e.pending = append(e.pending, now)
+	} else {
+		at.exempt = true // nothing reserved; Fail only re-checks the tag
+	}
+	t.acct = at
+	g.maintainLocked(now)
+	return t, true
+}
+
 // Fail turns the reserved attempt into a failure (and may start a block).
 func (t *Ticket) Fail() {
 	if t == nil || t.done {
@@ -742,9 +831,18 @@ func (t *Ticket) Fail() {
 	if !t.exempt {
 		t.dropPendingLocked()
 	}
-	w := g.failLocked(t.bucket, t.k, "", t.exempt, Policies[t.bucket], t.at)
+	ws := []*write{g.failLocked(t.bucket, t.k, "", t.exempt, Policies[t.bucket], t.at)}
+	if a := t.acct; a != nil {
+		a.done = true
+		if !a.exempt {
+			a.dropPendingLocked()
+		}
+		// The account bucket is never exempt; a.exempt only means no slot
+		// was reserved (a repeat of a counted password).
+		ws = append(ws, g.failLocked(a.bucket, a.k, a.tag, false, Policies[a.bucket], a.at))
+	}
 	g.mu.Unlock()
-	g.writeNow(w)
+	g.writeNow(ws...)
 }
 
 // Done is Fail when failed, otherwise Release.
@@ -762,12 +860,17 @@ func (t *Ticket) Release() {
 		return
 	}
 	t.done = true
-	if t.exempt {
+	if t.g == nil {
 		return
 	}
 	t.g.mu.Lock()
 	defer t.g.mu.Unlock()
-	t.dropPendingLocked()
+	for x := t; x != nil; x = x.acct {
+		x.done = true
+		if !x.exempt {
+			x.dropPendingLocked()
+		}
+	}
 }
 
 func (t *Ticket) dropPendingLocked() {
@@ -801,7 +904,7 @@ func (g *Guard) Blocked(now time.Time) []BlockInfo {
 		if !e.BlockedUntil.After(now) {
 			continue
 		}
-		if k.Bucket != Gateway {
+		if !loginBucket(k.Bucket) {
 			if p, err := netip.ParsePrefix(k.IP); err == nil && g.exemptLocked(p.Addr()) {
 				continue
 			} else if a, err := netip.ParseAddr(k.IP); err == nil && g.exemptLocked(a) {
@@ -826,18 +929,18 @@ func (g *Guard) Unblock(bucket, ip string) bool {
 }
 
 // UnblockClient lifts every block of target: an address (all its IP
-// buckets, IPv6 by /64) or a login (bucket Gateway). It returns the
+// buckets, IPv6 by /64) or a login (buckets Gateway and PanelUser). It returns the
 // number of records removed.
 func (g *Guard) UnblockClient(target string) int {
 	if k, _, ok := clientKey(target); ok {
-		return g.unblock(func(key Key) bool { return key.Bucket != Gateway && key.IP == k })
+		return g.unblock(func(key Key) bool { return !loginBucket(key.Bucket) && key.IP == k })
 	}
 	if p, err := netip.ParsePrefix(target); err == nil {
 		s := p.String()
-		return g.unblock(func(key Key) bool { return key.Bucket != Gateway && key.IP == s })
+		return g.unblock(func(key Key) bool { return !loginBucket(key.Bucket) && key.IP == s })
 	}
 	lk := loginKey(target)
-	return g.unblock(func(key Key) bool { return key.Bucket == Gateway && key.IP == lk })
+	return g.unblock(func(key Key) bool { return loginBucket(key.Bucket) && key.IP == lk })
 }
 
 // UnblockAll forgets every record.
@@ -854,7 +957,7 @@ func (g *Guard) unblock(sel func(Key) bool) int {
 		n++
 		delete(g.entries, k)
 		delete(g.dirty, k)
-		if k.Bucket == Gateway {
+		if loginBucket(k.Bucket) {
 			g.gwCount--
 		}
 		g.logf("guard: unblocked bucket=%s ip=%s", k.Bucket, k.IP)

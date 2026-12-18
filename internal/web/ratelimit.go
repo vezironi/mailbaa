@@ -13,7 +13,22 @@ import (
 // over the threshold (gateway, allowlist) is delayed here instead. The
 // caller must call Done/Fail/Release on the ticket.
 func (s *Server) reserveLogin(w http.ResponseWriter, r *http.Request) (*guard.Ticket, bool) {
-	tk, ok := s.guard.Reserve(guard.Login, clientIP(r), s.now())
+	return s.reserveAccountLogin(w, r, "", "", "")
+}
+
+// reserveAccountLogin is reserveLogin for a password login of login.
+// Through the Docker gateway, where every proxied client shares one exempt
+// address, the attempt is also counted for the account in acctBucket
+// (guard.Gateway for mailboxes, shared with mail logins; guard.PanelUser
+// for admins), so guessing one account's password through the gateway is
+// blocked, not only delayed. The reservation is atomic and made before
+// the password is checked.
+func (s *Server) reserveAccountLogin(w http.ResponseWriter, r *http.Request, acctBucket, login, password string) (*guard.Ticket, bool) {
+	var tg string
+	if acctBucket != "" {
+		tg = s.guard.SecretTag(password)
+	}
+	tk, ok := s.guard.ReserveAccount(guard.Login, clientIP(r), acctBucket, login, tg, s.now())
 	if !ok {
 		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
 		return nil, false
