@@ -39,9 +39,9 @@ type tTBServer struct {
 type tTBConfig struct {
 	XMLName  xml.Name `xml:"clientConfig"`
 	Provider struct {
-		ID          string     `xml:"id,attr"`
-		Domain      []string   `xml:"domain"`
-		DisplayName string     `xml:"displayName"`
+		ID          string      `xml:"id,attr"`
+		Domain      []string    `xml:"domain"`
+		DisplayName string      `xml:"displayName"`
 		Incoming    []tTBServer `xml:"incomingServer"`
 		Outgoing    []tTBServer `xml:"outgoingServer"`
 	} `xml:"emailProvider"`
