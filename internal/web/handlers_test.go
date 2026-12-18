@@ -459,11 +459,13 @@ func TestAliasLifecycle(t *testing.T) {
 		t.Fatal("alias still exists")
 	}
 
-	// Domain alias: created by the domain admin for its own domain, DKIM map synced.
+	// Domain alias: created by a super admin, DKIM map synced; the domain
+	// admin may delete it because it targets its own domain.
 	if err := dkim.EnsureForDomain(e.st, e.dkim, e.own.ID); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, e.post(s, fmt.Sprintf("/domains/%d/domain-aliases", e.own.ID), url.Values{"name": {"own.net"}}),
+	sup := e.loginAs("admin")
+	expectStatus(t, e.post(sup, fmt.Sprintf("/domains/%d/domain-aliases", e.own.ID), url.Values{"name": {"own.net"}}),
 		http.StatusSeeOther, "domain alias")
 	das, _ := e.st.ListDomainAliases(e.own.ID)
 	if len(das) != 1 || das[0].Name != "own.net" {
@@ -473,7 +475,7 @@ func TestAliasLifecycle(t *testing.T) {
 	if !strings.Contains(string(m), "own.net ") {
 		t.Fatalf("selectors.map lacks alias: %q", m)
 	}
-	b = expectStatus(t, e.post(s, fmt.Sprintf("/domains/%d/domain-aliases", e.own.ID), url.Values{"name": {"other.com"}}),
+	b = expectStatus(t, e.post(sup, fmt.Sprintf("/domains/%d/domain-aliases", e.own.ID), url.Values{"name": {"other.com"}}),
 		422, "alias equal to existing domain")
 	if !strings.Contains(b, i18n.T("tr", "error.exists")) {
 		t.Fatal("missing exists message")
@@ -525,5 +527,31 @@ func TestDKIMFailureKeepsDomain(t *testing.T) {
 	b := expectStatus(t, e.get(loc, s.c), 200, "page")
 	if !strings.Contains(b, i18n.T("tr", "warn.dkim_failed")) {
 		t.Fatal("warning not shown")
+	}
+}
+
+func TestDomainAdminCannotCreateDomainAlias(t *testing.T) {
+	e := newScoped(t)
+	s := e.loginAs("dadmin")
+	path := fmt.Sprintf("/domains/%d/domain-aliases", e.own.ID)
+	expectStatus(t, e.post(s, path, url.Values{"name": {"gmail.com"}}), 403, "domain admin, own domain")
+	var n int
+	if err := e.db.QueryRow(`SELECT count(*) FROM domain_aliases`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("domain_aliases rows = %d, %v", n, err)
+	}
+	// Out of scope stays 404, and the create form is hidden.
+	expectStatus(t, e.post(s, fmt.Sprintf("/domains/%d/domain-aliases", e.other.ID),
+		url.Values{"name": {"x.com"}}), 404, "domain admin, other domain")
+	if b := body(t, e.get(fmt.Sprintf("/domains/%d", e.own.ID), s.c)); strings.Contains(b, `action="`+path+`"`) {
+		t.Fatal("create form shown to domain admin")
+	}
+
+	sup := e.loginAs("admin")
+	expectStatus(t, e.post(sup, path, url.Values{"name": {"own.net"}}), http.StatusSeeOther, "super")
+	if das, _ := e.st.ListDomainAliases(e.own.ID); len(das) != 1 || das[0].Name != "own.net" {
+		t.Fatalf("domain aliases = %+v", das)
+	}
+	if b := body(t, e.get(fmt.Sprintf("/domains/%d", e.own.ID), sup.c)); !strings.Contains(b, `action="`+path+`"`) {
+		t.Fatal("create form hidden from super admin")
 	}
 }

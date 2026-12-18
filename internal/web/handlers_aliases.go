@@ -64,9 +64,15 @@ func (s *Server) handleAliasDelete(w http.ResponseWriter, r *http.Request) {
 	redirect(w, r, domainURL(a.DomainID))
 }
 
-// POST /domains/{id}/domain-aliases — then refresh the DKIM files so the
-// alias name is signed with the target domain's key.
+// POST /domains/{id}/domain-aliases — super admins only: a domain alias
+// makes a new name local to this server, like adding a domain (404 outside
+// the scope, 403 inside it for non-super). Then the DKIM files are refreshed
+// so the alias name is signed with the target domain's key.
 func (s *Server) handleDomainAliasCreate(w http.ResponseWriter, r *http.Request) {
+	if id, ok := pathID(r); ok && principal(r).CanManageDomain(id) && !principal(r).IsSuper() {
+		s.httpError(w, r, http.StatusForbidden, "error.forbidden")
+		return
+	}
 	d, ok := s.scopedDomain(w, r)
 	if !ok {
 		return

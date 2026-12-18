@@ -87,12 +87,14 @@
   {{end}}
   </ul>
   {{else}}<p class="muted">{{t .Lang "domain.no_domain_aliases"}}</p>{{end}}
+  {{if .Data.CanDelete}}
   <form method="post" action="/domains/{{$d.ID}}/domain-aliases" class="grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label for="da_name">{{t .Lang "domain_alias.name"}}</label>
     <input id="da_name" name="name" value="{{.Data.DomainAliasForm.Get "name"}}" required>
     <button type="submit">{{t .Lang "domain_alias.create"}}</button>
   </form>
+  {{end}}
 </section>
 
 <section>
