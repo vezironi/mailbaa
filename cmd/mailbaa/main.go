@@ -238,10 +238,18 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		// Test-only override: stored Cloudflare tokens are sent to this URL.
 		fmt.Fprintf(out, "WARNING: MAILBAA_CF_API_BASE is set; Cloudflare API calls (and the stored API tokens) go to %s instead of api.cloudflare.com. Unset it outside tests.\n", base)
 	}
+	var agents web.Agents
+	if cfg.AgentTokenPath != "" {
+		if tok, err := agent.ReadToken(cfg.AgentTokenPath); err != nil {
+			fmt.Fprintf(out, "WARNING: agent token unreadable, queue/logs/Maildir removal disabled: %v\n", err)
+		} else {
+			agents = web.Agents{Postfix: agent.NewClient("http://postfix:8700", tok), Dovecot: agent.NewClient("http://dovecot:8700", tok)}
+		}
+	}
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
-		OnDomainsChanged: cfg.OnDomainsChanged})
+		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents})
 	return h, st, closeDBs, nil
 }
 

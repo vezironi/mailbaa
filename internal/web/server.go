@@ -57,6 +57,9 @@ type Config struct {
 	// at least one record. It must not block (the certificate manager's
 	// Nudge).
 	OnDomainsChanged func()
+	// Agents are the mailbaa-agent clients (queue, logs, quota, Maildir
+	// removal); a nil agent makes its pages show "unavailable".
+	Agents Agents
 }
 
 // Server is the panel HTTP handler.
@@ -174,6 +177,14 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /settings/dns/preview", s.handleServerDNSPreview)
 	s.app.HandleFunc("POST /settings/dns/apply", s.handleServerDNSApply)
 	s.app.HandleFunc("POST /settings/dns/check", s.handleServerDNSCheck)
+
+	// Mail queue, logs and resources, super admins only (handlers_ops.go).
+	s.app.HandleFunc("GET /queue", s.handleQueue)
+	s.app.HandleFunc("POST /queue/flush", s.handleQueueFlush)
+	s.app.HandleFunc("POST /queue/{id}/delete", s.handleQueueDelete)
+	s.app.HandleFunc("POST /queue/{id}/requeue", s.handleQueueRequeue)
+	s.app.HandleFunc("GET /logs", s.handleLogs)
+	s.app.HandleFunc("GET /resources", s.handleResources)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

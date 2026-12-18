@@ -1,0 +1,38 @@
+{{define "title"}}{{t .Lang "queue.title"}}{{end}}
+{{define "content"}}
+<h1>{{t .Lang "queue.title"}}</h1>
+{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+{{with .Data.Warn}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
+<p class="muted">{{t .Lang "queue.intro"}}</p>
+<form method="post" action="/queue/flush">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit">{{t .Lang "queue.flush"}}</button>
+</form>
+{{if .Data.Rows}}
+<table>
+  <thead><tr><th>{{t .Lang "queue.id"}}</th><th>{{t .Lang "queue.sender"}}</th><th>{{t .Lang "queue.recipients"}}</th><th>{{t .Lang "queue.size"}}</th><th>{{t .Lang "queue.arrival"}}</th><th>{{t .Lang "queue.reason"}}</th><th></th></tr></thead>
+  <tbody>
+  {{range .Data.Rows}}
+  <tr>
+    <td><code>{{.ID}}</code></td>
+    <td>{{.Sender}}</td>
+    <td>{{.Recipients}}</td>
+    <td>{{.Size}}</td>
+    <td>{{.Arrival.Format "2006-01-02 15:04"}}</td>
+    <td>{{.Reason}}</td>
+    <td>
+      <form method="post" action="/queue/{{.ID}}/requeue" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit">{{t $.Lang "queue.requeue"}}</button>
+      </form>
+      <form method="post" action="/queue/{{.ID}}/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="danger">{{t $.Lang "common.delete"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else if not .Data.Error}}<p class="muted">{{t .Lang "queue.empty"}}</p>{{end}}
+{{end}}

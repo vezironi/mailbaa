@@ -1,0 +1,18 @@
+{{define "title"}}{{t .Lang "logs.title"}}{{end}}
+{{define "content"}}
+<h1>{{t .Lang "logs.title"}}</h1>
+{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang .}}</p>{{end}}
+<form method="get" action="/logs" class="grid">
+  <label for="svc">{{t .Lang "logs.service"}}</label>
+  <select id="svc" name="svc">
+    <option value="postfix"{{if eq .Data.Svc "postfix"}} selected{{end}}>Postfix</option>
+    <option value="dovecot"{{if eq .Data.Svc "dovecot"}} selected{{end}}>Dovecot</option>
+  </select>
+  <label for="grep">{{t .Lang "logs.grep"}}</label>
+  <input id="grep" name="grep" maxlength="200" value="{{.Data.Grep}}">
+  <label for="lines">{{t .Lang "logs.lines"}}</label>
+  <input id="lines" name="lines" inputmode="numeric" value="{{.Data.Lines}}">
+  <button type="submit">{{t .Lang "logs.show"}}</button>
+</form>
+{{if .Data.Out}}<pre class="log">{{.Data.Out}}</pre>{{else if not .Data.Error}}<p class="muted">{{t .Lang "logs.empty"}}</p>{{end}}
+{{end}}

@@ -33,6 +33,9 @@
   {{if .LoggedIn}}
   <a href="/cloudflare/tokens">{{t .Lang "layout.cftokens"}}</a>
   {{if .Principal.IsSuper}}<a href="/admins">{{t .Lang "layout.admins"}}</a>
+  <a href="/queue">{{t .Lang "layout.queue"}}</a>
+  <a href="/logs">{{t .Lang "layout.logs"}}</a>
+  <a href="/resources">{{t .Lang "layout.resources"}}</a>
   <a href="/settings">{{t .Lang "layout.settings"}}</a>{{end}}
   <span class="who">{{t .Lang "layout.signed_in_as" .Username}}</span>
   <form method="post" action="/logout" class="inline">

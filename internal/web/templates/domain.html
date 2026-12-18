@@ -8,15 +8,17 @@
 
 <section>
   <h2>{{t .Lang "domain.mailboxes"}}</h2>
+  {{with .Data.UsageErr}}<p class="warn" role="status">{{t $.Lang .}}</p>{{end}}
   {{if .Data.Mailboxes}}
   <table>
-    <thead><tr><th>{{t .Lang "mailbox.address"}}</th><th>{{t .Lang "mailbox.display_name"}}</th><th>{{t .Lang "mailbox.quota"}}</th><th>{{t .Lang "common.status"}}</th><th></th></tr></thead>
+    <thead><tr><th>{{t .Lang "mailbox.address"}}</th><th>{{t .Lang "mailbox.display_name"}}</th><th>{{t .Lang "mailbox.quota"}}</th><th>{{t .Lang "mailbox.usage"}}</th><th>{{t .Lang "common.status"}}</th><th></th></tr></thead>
     <tbody>
     {{range .Data.Mailboxes}}
     <tr>
       <td><a href="/mailboxes/{{.ID}}">{{uaddr .Address}}</a></td>
       <td>{{.DisplayName}}</td>
       <td>{{mib .Quota}} MiB</td>
+      <td>{{$.Data.Used .Address}}</td>
       <td>{{if .Active}}{{t $.Lang "common.active"}}{{else}}{{t $.Lang "common.inactive"}}{{end}}</td>
       <td>{{if and .Active $d.Active}}<a href="/mobileconfig?email={{.Address}}" download>{{t $.Lang "clientsetup.apple_profile"}}</a>{{end}}</td>
     </tr>

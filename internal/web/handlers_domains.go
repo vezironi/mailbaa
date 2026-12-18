@@ -222,6 +222,8 @@ type domainPage struct {
 	Error           string            // i18n key
 	ErrorArg        string            // argument of Error, if it takes one
 	Warn            string            // i18n key
+	Usage           map[string]int64  // mailbox address -> bytes used, this domain only
+	UsageErr        string            // i18n key when the usage is unavailable
 	// Submitted values of the form that failed, to show them back.
 	MailboxForm, AliasForm, DomainAliasForm url.Values
 }
@@ -241,6 +243,7 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 		s.serverError(w, r, err)
 		return
 	}
+	s.loadUsage(r, d.Name, &page)
 	if page.Aliases, err = s.store.ListAliases(d.ID); err != nil {
 		s.serverError(w, r, err)
 		return
@@ -349,7 +352,16 @@ func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request) {
 		s.httpError(w, r, http.StatusForbidden, "error.forbidden")
 		return
 	}
-	err := s.store.DeleteDomain(id)
+	dom, err := s.store.GetDomain(id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.notFound(w, r)
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	err = s.store.DeleteDomain(id)
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
 		return
@@ -365,6 +377,24 @@ func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.serverError(w, r, err)
+		return
+	}
+	// Best effort: the empty domain directory is moved to the Maildir trash.
+	dirFailed := false // no agent configured: an empty directory is harmless
+	if a := s.cfg.Agents.Dovecot; a != nil {
+		ctx, cancel := agentCtx(r)
+		_, aerr := a.DeleteDomainDir(ctx, dom.Name)
+		cancel()
+		if aerr = ignoreMissing(aerr); aerr != nil {
+			agentErrKey("domain dir delete", aerr)
+			dirFailed = true
+		}
+	}
+	if dirFailed {
+		if err := dkim.WriteFiles(s.cfg.DKIMDir, s.store); err != nil {
+			log.Printf("web: dkim files: %v", err)
+		}
+		redirect(w, r, "/?warn=domaindir")
 		return
 	}
 	s.redirectAfterDKIM(w, r, "/")

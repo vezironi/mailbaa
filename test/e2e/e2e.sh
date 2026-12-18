@@ -601,4 +601,24 @@ grep -q 'postfix/smtpd' <<<"$logs" || fail "postfix log no longer reaches docker
 grep -q 'dovecot-1 .*imap-login: ' <<<"$logs" || fail "dovecot log no longer reaches docker logs" "$(tail -n 20 <<<"$logs")"
 pass "queue array; quota veli > 0 bytes; postfix status=sent lines; dovecot log; docker logs still fed"
 
+# ---------------------------------------------------------------------------
+step "17. mailbox delete: Maildir moved to .trash by the Dovecot agent; ops pages"
+dpage="$(panel_get "/domains/$ORNEK_ID")" || fail "GET /domains/$ORNEK_ID"
+YENI_ID="$(sed -n 's#.*href="/mailboxes/\([0-9]*\)">yeni@ornek.test<.*#\1#p' <<<"$dpage" | head -n1)"
+[ -n "$YENI_ID" ] || fail "yeni@ornek.test not on the domain page" "$dpage"
+"${DC[@]}" exec -T dovecot test -d /var/vmail/ornek.test/yeni || fail "control: /var/vmail/ornek.test/yeni does not exist before the delete"
+res="$(panel_post "/mailboxes/$YENI_ID/delete" "csrf=$SESSION_CSRF")"
+case "$res" in
+"303 "*"/domains/$ORNEK_ID") ;;
+*) fail "mailbox delete (no warning expected)" "$res" ;;
+esac
+if "${DC[@]}" exec -T dovecot test -e /var/vmail/ornek.test/yeni; then fail "/var/vmail/ornek.test/yeni still exists after the delete"; fi
+trash="$("${DC[@]}" exec -T dovecot sh -c 'ls /var/vmail/.trash' 2>&1)" || fail "no /var/vmail/.trash" "$trash"
+grep -qE '^[0-9]+-ornek\.test-yeni$' <<<"$trash" || fail "Maildir not in .trash" "$trash"
+panel_page /queue
+[ "$PAGE_STATUS" = 200 ] || fail "GET /queue: HTTP $PAGE_STATUS" "$PAGE"
+panel_page /resources
+[ "$PAGE_STATUS" = 200 ] && grep -q 'ornek.test' <<<"$PAGE" || fail "GET /resources" "$PAGE"
+pass "yeni@ornek.test removed from /var/vmail, present in .trash ($(grep -E 'ornek\.test-yeni$' <<<"$trash" | head -n1)); /queue and /resources open"
+
 echo "ALL PASSED"

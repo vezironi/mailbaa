@@ -170,13 +170,20 @@ func (s *Server) handleMailboxForwarding(w http.ResponseWriter, r *http.Request)
 	s.mailboxResult(w, r, m, err, mailboxPage{Forward: targets, KeepCopy: keep == "on" || keep == "1"})
 }
 
-// POST /mailboxes/{id}/delete — the Maildir stays on disk.
+// POST /mailboxes/{id}/delete — the record goes first, then the Dovecot
+// agent moves the Maildir to its trash (purged after 7 days). When that
+// fails the deletion stays and the page shows a warning.
 func (s *Server) handleMailboxDelete(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.scopedMailbox(w, r)
 	if !ok {
 		return
 	}
-	err := s.store.DeleteMailbox(m.ID)
+	d, err := s.store.GetDomain(m.DomainID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	err = s.store.DeleteMailbox(m.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
 		return
@@ -185,5 +192,17 @@ func (s *Server) handleMailboxDelete(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	redirect(w, r, domainURL(m.DomainID))
+	to := domainURL(m.DomainID)
+	if a := s.cfg.Agents.Dovecot; a == nil {
+		to += "?warn=maildir"
+	} else {
+		ctx, cancel := agentCtx(r)
+		_, aerr := a.DeleteMaildir(ctx, d.Name, m.LocalPart)
+		cancel()
+		if aerr = ignoreMissing(aerr); aerr != nil {
+			agentErrKey("maildir delete", aerr)
+			to += "?warn=maildir"
+		}
+	}
+	redirect(w, r, to)
 }

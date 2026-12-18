@@ -176,6 +176,14 @@ func warnKey(r *http.Request) string {
 		return "dkim.cleanup.none"
 	case "dkim_cleanup_failed":
 		return "dkim.cleanup.failed"
+	case "maildir":
+		return "warn.maildir_failed"
+	case "domaindir":
+		return "warn.domaindir_failed"
+	case "agent_unavailable":
+		return "ops.unavailable"
+	case "agent_error":
+		return "ops.agent_error"
 	case "dkim_cleanup_unverified":
 		return "dkim.cleanup.unverified"
 	}
