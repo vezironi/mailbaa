@@ -113,7 +113,12 @@ func runBackupDB(args []string, stdout io.Writer) int {
 func runHealth(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	u := fs.String("url", "https://127.0.0.1:443/login", "panel URL to fetch")
+	def := "https://127.0.0.1:443/login"
+	if os.Getenv("MAILBAA_PROXY") == "true" {
+		// Proxy mode (docker-compose.proxy.yml): plain HTTP on :8080.
+		def = "http://127.0.0.1:8080/login"
+	}
+	u := fs.String("url", def, "panel URL to fetch (default: the HTTPS listener, or :8080 when MAILBAA_PROXY=true)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

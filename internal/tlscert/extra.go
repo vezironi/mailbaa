@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"log"
 	"net"
 	"os"
@@ -239,7 +240,11 @@ func (e *ExtraManager) CheckOnce(ctx context.Context) {
 			continue
 		}
 		orders++
-		if err := e.obtain(ctx, name, dir); err != nil {
+		if err := e.obtain(ctx, name, dir); errors.Is(err, ErrNoDNSProvider) {
+			// DNS-01 mode without a token: nothing to do until one is chosen;
+			// no backoff, so the next check (or a Nudge) tries again.
+			return
+		} else if err != nil {
 			e.mu.Lock()
 			if e.failed == nil {
 				e.failed = map[string]time.Time{}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end test of the mailbaa stack (Plan 1, Task 13; DNS wizard and
 # autoconfig steps 11-15: Plan 2, Task 9; spam action and learning step 18d:
-# Plan 3, Task 6; self-service /me and vacation step 18e: Plan 3, Task 7).
+# Plan 3, Task 6; self-service /me and vacation step 18e: Plan 3, Task 7;
+# proxy mode step 21: Plan 3, Task 9, test/e2e/e2e-proxy.sh).
 #
 #   bash test/e2e/e2e.sh        (from the repo root)
 #
@@ -1172,5 +1173,12 @@ sw --server postfix:587 --tls --auth-user ali@ornek.test --auth-password "$ALI_P
 wait_mail veli@ornek.test "$VELI_PW" "$SUBJ20" 60
 rm -f "$CHURN_LOG" "$CHURN_LOG.stop"
 pass "scheduled archive 600 in panel-only mb-backup; backup with $churn_during deliveries running; host archive (db snapshots, no live panel.db) -> down -v -> restore: step 2 message UID $after, admin login, agents, ManageSieve, new mail"
+
+# 21. Proxy mode (Plan 3, Task 9): own compose project, panel behind nginx.
+step "21. proxy mode (test/e2e/e2e-proxy.sh)"
+if ! bash test/e2e/e2e-proxy.sh; then
+	fail "proxy mode scenario failed (output above)"
+fi
+pass "panel behind nginx: login, guard keyed on the forwarded client, autoconfig over HTTP"
 
 echo "ALL PASSED"

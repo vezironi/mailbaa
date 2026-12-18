@@ -28,7 +28,9 @@ Kurulum betiği:
   sunucunun varsayılan rotasından tahmin edilir) ve `.env` dosyasını yazar
   (izinler `0600`). Betik tekrar çalıştırılırsa mevcut `.env` korunur;
 - 25, 80 ve 443 numaralı portların boş olduğunu ve dışarıya port 25 ile
-  bağlanılabildiğini kontrol eder (giden 25 kapalıysa yalnızca uyarır);
+  bağlanılabildiğini kontrol eder (giden 25 kapalıysa yalnızca uyarır); 80 ya
+  da 443 başka bir web sunucusundaysa [proxy modunu](#proxy-modu-nginx-arkasında)
+  önerir;
 - `docker compose up -d --build` ile yığını başlatır, panelin hazır olmasını
   bekler, ilk süper yöneticiyi oluşturur (şifre ekranda görünmez) ve panelin
   adresini yazar.
@@ -46,7 +48,8 @@ Ardından:
 
 Sertifika Let's Encrypt'ten otomatik alınır; alınana kadar geçici, kendinden
 imzalı bir sertifika kullanılır. Bunun için 80 ve 443 numaralı portlar
-internetten erişilebilir olmalı.
+internetten erişilebilir olmalı. Sunucuda bu portları kullanan bir web sunucusu
+zaten varsa: [Proxy modu](#proxy-modu-nginx-arkasında).
 
 ### Elle kurulum
 
@@ -342,11 +345,103 @@ arar.
 | `MAILBAA_DNS_SERVER` | boş | DNS kontrolünde, DKIM aktifleştirmede ve otomatik ayar sertifikalarında kullanılacak DNS sunucusu, ör. `1.1.1.1` ya da `1.1.1.1:53`. Boşsa sistemin DNS'i kullanılır. |
 | `MAILBAA_SUBNET` | `172.31.250.0/24` | İç compose ağının alt ağı (/24). Sabit adresler: Dovecot `.10`, panel `.20`, Postfix `.30`, Rspamd `.40`. Değiştirirseniz `MAILBAA_IP_PREFIX`'i de aynı ağa göre ayarlayın. |
 | `MAILBAA_IP_PREFIX` | `172.31.250` | `MAILBAA_SUBNET`'in ilk üç sekizlisi (sabit adresler bundan türetilir). |
+| `MAILBAA_PROXY` | `false` | Proxy modu (panel bir web sunucusunun arkasında). Tek başına yetmez: `COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml` de gerekir; ikisini `install.sh` yazar. |
+| `MAILBAA_TRUSTED_PROXY` | compose ağ geçidi (`<MAILBAA_IP_PREFIX>.1/32`) | Proxy modunda `X-Forwarded-For` başlığına güvenilen adresler (CIDR, virgülle ayrılmış). |
 
 Panel, Postfix ve Dovecot konteynerlerindeki iç ajana (`mailbaa-agent`, port
 8700, dışarı açılmaz) ilk açılışta üretilen `/data/agent/token` ile erişir. Bu
 dosya yalnızca panel kullanıcısına ve root'a açıktır (`0600`); Postfix/Dovecot
 süreçleri onu okuyamaz.
+
+## Proxy modu (nginx arkasında)
+
+Sunucuda 80/443'ü kullanan bir web sunucusu (nginx, Caddy, Apache) varsa panel
+onun arkasında çalışabilir. `install.sh` bu portları dolu bulunca proxy modunu
+önerir ve `.env`'e şunları yazar:
+
+```sh
+MAILBAA_PROXY=true
+COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+```
+
+Bu modda:
+
+- Panel 80/443'ü kullanmaz; konteynerin içinde düz HTTP `:8080`'de dinler ve
+  bu port sunucuda yalnızca `127.0.0.1:8080`'e açılır (`docker-compose.proxy.yml`,
+  `ports: !override` için Docker Compose 2.24.4+). Postfix ve Dovecot portları
+  (25, 465, 587, 143, 993) değişmez.
+- `X-Forwarded-For` yalnızca güvenilen proxy'den gelirse dikkate alınır
+  (`MAILBAA_TRUSTED_PROXY`, varsayılan compose ağ geçidi `<MAILBAA_IP_PREFIX>.1/32`:
+  sunucudaki nginx yayınlanan porta bu adresten ulaşır). İstemci, zincirde en
+  sağdaki güvenilmeyen adrestir; bozuk bir başlık yok sayılır. Kaba kuvvet
+  koruması ve kayıtlar bu adresi görür. Başka bir adresten gelen başlık yok
+  sayılır.
+- Oturum çerezleri yine `Secure`'dır: panele yalnızca `https://` ile dışarıdaki
+  site üzerinden girin.
+- Let's Encrypt HTTP doğrulaması (port 80) yapılmaz.
+
+`install.sh` sonunda örnek bir nginx ayarı yazdırır. Özü:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name mail.example.com;
+    ssl_certificate     /etc/letsencrypt/live/mail.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/mail.example.com/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+# Thunderbird düz HTTP'yi de dener: autoconfig adlarını 80'de yönlendirmeden iletin.
+server {
+    listen 80;
+    server_name autoconfig.ornek.com autodiscover.ornek.com;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+`X-Forwarded-For`'u `$proxy_add_x_forwarded_for` ile ekleyin (üzerine yazan
+`$remote_addr` da olur); nginx ile panel arasında başka bir proxy varsa onu
+`MAILBAA_TRUSTED_PROXY`'ye ekleyin.
+
+### Postfix/Dovecot sertifikası (proxy modu)
+
+Posta sunucuları `/data/certs/fullchain.pem` ve `privkey.pem`'i kullanmaya devam
+eder. Proxy modunda bu sertifika iki yoldan biriyle gelir:
+
+1. **Cloudflare DNS-01 (önerilen).** Ayarlar > *Sertifika (proxy modu)*
+   bölümünde kendi Cloudflare token'larınızdan birini seçin (token'ın
+   `Zone:DNS:Edit` izni olmalı). Panel Let's Encrypt'ten sunucu adı için (ve
+   DNS'i bu sunucuyu gösteren `autoconfig.`/`autodiscover.` adları için)
+   DNS-01 ile sertifika alır ve yeniler. Bu sırada Cloudflare'de **yalnızca**
+   `_acme-challenge.<ad>` TXT kayıtları eklenir ve doğrulamadan sonra silinir;
+   başka kayda dokunulmaz. Token yalnızca sahibi aktif bir süper yönetici
+   olduğu sürece kullanılır ve kayıtlara yazılmaz. `autoconfig`/`autodiscover`
+   sertifikaları `mb-certs` volume'unda `extra/<ad>/` altındadır; nginx'te
+   kullanmak isterseniz oradan alabilirsiniz.
+2. **Elle.** Token seçilmezse sertifika dosyaları elle konur; ör. sunucudaki
+   certbot'un sertifikası:
+
+   ```sh
+   docker compose cp -L /etc/letsencrypt/live/mail.example.com/fullchain.pem panel:/data/certs/fullchain.pem
+   docker compose cp -L /etc/letsencrypt/live/mail.example.com/privkey.pem panel:/data/certs/privkey.pem
+   docker compose restart panel   # izinleri düzeltir; Postfix/Dovecot yeni sertifikayı yükler
+   ```
+
+   certbot sertifikayı yeniledikçe bu adımları tekrarlayın (ör. certbot'un
+   `--deploy-hook`'unda).
+
+İkisi de yoksa posta sunucularının başlayabilmesi için kendinden imzalı
+sertifika kullanılır; panel bu durumda süper yöneticilere ana sayfada ve
+Ayarlar'da büyük bir uyarı gösterir.
 
 ## Veri ve yedek
 
@@ -425,6 +520,14 @@ silip yeniden oluşturun (bütün veriler silinir):
 ```sh
 docker compose down -v
 ```
+
+## Konteyner imajları (CI)
+
+`.github/workflows/images.yml`: `v*` etiketlerinde (ve elle çalıştırıldığında)
+önce `go vet` ve `go test`, sonra panel, postfix, dovecot, rspamd ve unbound
+imajlarını `linux/amd64` ve `linux/arm64` için derler. Etiketlerde
+`ghcr.io/<sahip>/mailbaa-<servis>` adıyla sürüm etiketleriyle (`v1.2.3` → `v1.2.3`,
+`1.2.3`, `1.2`, `latest`) GHCR'a gönderir; elle çalıştırmada yalnızca derler.
 
 ## Bilinen sınırlar
 

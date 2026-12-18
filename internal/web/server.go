@@ -77,6 +77,8 @@ type Config struct {
 	Sieve SieveOpener
 	// Backup configures the scheduled local backups (handlers_backup.go).
 	Backup BackupConfig
+	// Proxy is set in proxy mode (proxy.go).
+	Proxy ProxyConfig
 }
 
 // Server is the panel HTTP handler.
@@ -234,6 +236,8 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /settings/dns/preview", s.handleServerDNSPreview)
 	s.app.HandleFunc("POST /settings/dns/apply", s.handleServerDNSApply)
 	s.app.HandleFunc("POST /settings/dns/check", s.handleServerDNSCheck)
+	// Proxy mode: Cloudflare token for the DNS-01 certificate (proxy.go).
+	s.app.HandleFunc("POST /settings/proxy-cert", s.handleProxyCert)
 	// Smarthost relay (handlers_relay.go).
 	s.app.HandleFunc("GET /settings/relay", s.handleRelay)
 	s.app.HandleFunc("POST /settings/relay", s.handleRelaySave)
@@ -294,8 +298,11 @@ type pageData struct {
 	Username  string
 	Principal authz.Principal
 	// Me is the mailbox address of a self-service (/me) session.
-	Me   string
-	Data any
+	Me string
+	// CertWarn is the i18n key of the proxy-mode certificate warning (super
+	// admins only), "" when there is none.
+	CertWarn string
+	Data     any
 }
 
 // langFrom returns the UI language for the request (only "tr" for now).
@@ -322,6 +329,9 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		pd.LoggedIn = true
 		pd.Username = sc.admin.Username
 		pd.Principal = sc.principal
+		if pd.Principal.IsSuper() && (r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/settings")) {
+			pd.CertWarn = s.proxyCertWarning()
+		}
 	}
 	if mc := meFrom(r); mc != nil {
 		pd.Me = mc.mailbox.Address

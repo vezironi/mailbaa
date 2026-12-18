@@ -87,3 +87,16 @@ func (s *Store) DeleteCFToken(id, adminID int64) error {
 	}
 	return nil
 }
+
+// CFTokenSuperOwner returns the owner of token id when that owner is an
+// active super admin, ErrNotFound otherwise (deleted token, demoted or
+// disabled owner).
+func (s *Store) CFTokenSuperOwner(id int64) (int64, error) {
+	var owner int64
+	err := s.PanelDB.QueryRow(`SELECT t.admin_id FROM cf_tokens t JOIN admins a ON a.id = t.admin_id
+		WHERE t.id=? AND a.role='super' AND a.active=1`, id).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return owner, err
+}

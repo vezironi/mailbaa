@@ -5,9 +5,11 @@
 #
 # Steps: OS check; Docker (installed only after you confirm, with Docker's
 # official convenience script); hostname, ACME e-mail and public IP; .env
-# (mode 0600, kept when it already exists); free ports 25/80/443; outbound
-# port 25 test (warning only); docker compose up -d --build; panel health;
-# the first super admin; the panel address and next steps.
+# (mode 0600, kept when it already exists); free ports 25/80/443 (when 80
+# or 443 is taken by a web server, proxy mode is offered: the panel then
+# sits behind it on 127.0.0.1:8080 and an nginx example is printed);
+# outbound port 25 test (warning only); docker compose up -d --build; panel
+# health; the first super admin; the panel address and next steps.
 # Root is needed for installing Docker and, usually, for using it.
 set -eu
 
@@ -171,16 +173,57 @@ else
 fi
 
 # --- 4. Ports and outbound SMTP ----------------------------------------------------
+# proxy=1: the panel runs behind the host's web server (docker-compose.proxy.yml).
+proxy=0
+if grep -q '^MAILBAA_PROXY=true$' .env; then
+	proxy=1
+fi
+
+# port_busy PORT: something listens on TCP PORT.
+port_busy() {
+	ss -Hltn "sport = :$1" 2>/dev/null | grep -q .
+}
+
+# enable_proxy: proxy mode settings into .env (kept 0600).
+enable_proxy() {
+	docker compose -f docker-compose.yml -f docker-compose.proxy.yml config -q >/dev/null 2>&1 ||
+		die "docker compose docker-compose.proxy.yml'yi okuyamadı (ports: !override için Docker Compose 2.24.4 veya yenisi gerekir); Docker'ı güncelleyin"
+	sed -i '/^MAILBAA_PROXY=/d; /^COMPOSE_FILE=/d' .env
+	{
+		printf 'MAILBAA_PROXY=true\n'
+		printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml\n'
+	} >>.env
+	chmod 600 .env
+	proxy=1
+	info "Proxy modu açıldı (.env: MAILBAA_PROXY=true, COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml)."
+}
+
 running=$(docker compose ps --status running -q 2>/dev/null || true)
 if [ -z "$running" ] && command -v ss >/dev/null 2>&1; then
-	busy=""
-	for p in 25 80 443; do
-		if ss -Hltn "sport = :$p" 2>/dev/null | grep -q .; then
-			busy="$busy $p"
+	port_busy 25 && die "port 25 başka bir program tarafından kullanılıyor (ss -ltnp ile bakın; ör. exim4, postfix durdurulmalı)"
+	web_busy=""
+	for p in 80 443; do
+		if port_busy "$p"; then
+			web_busy="$web_busy $p"
 		fi
 	done
-	[ -z "$busy" ] || die "şu portlar başka bir program tarafından kullanılıyor:$busy (ss -ltnp ile bakın; ör. apache2, nginx, exim4, postfix durdurulmalı)"
-	info "Port 25, 80 ve 443 boş."
+	if [ -n "$web_busy" ] && [ "$proxy" = 0 ]; then
+		info "Şu portlar başka bir program tarafından kullanılıyor:$web_busy (ss -ltnp ile bakın; ör. nginx, apache2)."
+		info "Proxy modu: panel 80/443'ü kullanmaz; yalnızca bu sunucunun 127.0.0.1:8080 adresinde dinler, mevcut web"
+		info "sunucunuz (ör. nginx) $host adresini ona iletir. Postfix/Dovecot sertifikası Cloudflare DNS doğrulamasıyla"
+		info "alınır ya da elle konur."
+		if yes_no "Proxy modu açılsın mı? (Hayır: kurulum durur; o portları boşaltıp yeniden çalıştırın)"; then
+			enable_proxy
+		else
+			die "port 80/443 dolu:$web_busy; web sunucusunu durdurun ya da proxy modunu seçin"
+		fi
+	fi
+	if [ "$proxy" = 1 ]; then
+		port_busy 8080 && die "proxy modu 127.0.0.1:8080'i kullanır ama port 8080 dolu (ss -ltnp ile bakın)"
+		info "Port 25 ve 8080 boş (proxy modu: 80/443 web sunucunuzda)."
+	else
+		info "Port 25, 80 ve 443 boş."
+	fi
 elif [ -z "$running" ]; then
 	warn "ss bulunamadı (iproute2); 25/80/443 portlarının boş olduğu kontrol edilemedi"
 fi
@@ -248,3 +291,58 @@ info "  2. Panelde domain ekleyin; DNS sihirbazı MX/SPF/DKIM/DMARC kayıtların
 info "  3. Sağlayıcınızın panelinden PTR (ters DNS) kaydını $host yapın."
 info "  4. Yedek: scripts/mailbaa backup (tam) ve panelde Ayarlar > Yedek ayarları (günlük)."
 info "  5. İki adımlı doğrulamayı panelde Hesabım sayfasından açın."
+if [ "$proxy" = 1 ]; then
+	# The nginx variables ($host, $scheme, ...) are escaped: only $host of
+	# this script (the mail hostname) is filled in.
+	cat <<EOF
+
+Proxy modu: web sunucunuz https://$host/ adresini panele (127.0.0.1:8080) iletmeli.
+Örnek nginx ayarı (ör. /etc/nginx/sites-available/mailbaa; sertifika yollarını kendi
+sertifikanıza göre düzeltin, ör. certbot certonly --nginx -d $host):
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name $host;
+    ssl_certificate     /etc/letsencrypt/live/$host/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$host/privkey.pem;
+    client_max_body_size 10m;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $host;
+    return 301 https://\$host\$request_uri;
+}
+# Posta programlarının otomatik ayarı: her domain için autoconfig.<domain> ve
+# autodiscover.<domain> (ORNEK.COM yerine domainlerinizi yazın). Thunderbird düz
+# HTTP'yi de dener: 80'de yönlendirmeden panele iletin. 443 için bu adları içeren bir
+# sertifikayla yukarıdaki 443 bloğunu çoğaltın.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name autoconfig.ORNEK.COM autodiscover.ORNEK.COM;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+
+Sonra: nginx -t && systemctl reload nginx
+
+Postfix/Dovecot sertifikası: panelde Ayarlar > Sertifika (proxy modu) bölümünden bir
+Cloudflare token'ı seçin (Let's Encrypt DNS-01, otomatik yenilenir) ya da web
+sunucunuzun sertifikasını kopyalayın (her yenilemeden sonra tekrarlayın):
+  docker compose cp -L /etc/letsencrypt/live/$host/fullchain.pem panel:/data/certs/fullchain.pem
+  docker compose cp -L /etc/letsencrypt/live/$host/privkey.pem panel:/data/certs/privkey.pem
+  docker compose restart panel
+EOF
+fi

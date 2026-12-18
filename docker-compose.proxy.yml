@@ -1,0 +1,20 @@
+# Proxy mode: the panel runs behind a reverse proxy on the host (nginx,
+# Caddy, ...) that already owns ports 80 and 443. Use it with
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+# in .env (install.sh writes it when 80/443 are busy). Then:
+# - the panel listens on plain HTTP :8080, published on the host's
+#   127.0.0.1:8080 only (never on a public address); 80/443 are not
+#   published;
+# - X-Forwarded-For is believed only from MAILBAA_TRUSTED_PROXY (default:
+#   the compose gateway <MAILBAA_IP_PREFIX>.1/32, where the host's proxy
+#   comes from through the published port); the right-most address that is
+#   not a trusted proxy is the client (brute-force guard, logs);
+# - the certificate Postfix and Dovecot use (/data/certs) comes from
+#   Let's Encrypt DNS-01 with the Cloudflare token a super admin picks in
+#   Settings, or is copied there by hand (README, Proxy modu).
+services:
+  panel:
+    environment:
+      MAILBAA_PROXY: "true"
+    ports: !override
+      - "127.0.0.1:8080:8080"

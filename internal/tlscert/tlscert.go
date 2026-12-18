@@ -169,6 +169,17 @@ func NeedsRenewal(certPEM []byte, now time.Time) (bool, error) {
 }
 
 // leafCert parses the first CERTIFICATE block of certPEM.
+// SelfSignedInDir reports whether dir's fullchain.pem is missing,
+// unreadable or self-signed: no certificate a mail client would trust.
+func SelfSignedInDir(dir string) bool {
+	certPEM, err := os.ReadFile(filepath.Join(dir, FullchainFile))
+	if err != nil {
+		return true
+	}
+	leaf, err := leafCert(certPEM)
+	return err != nil || isSelfSigned(leaf)
+}
+
 func leafCert(certPEM []byte) (*x509.Certificate, error) {
 	var block *pem.Block
 	rest := certPEM

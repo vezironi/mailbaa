@@ -20,6 +20,26 @@
   </form>
 </section>
 
+{{if $p.Proxy}}
+<section id="proxy-cert">
+  <h2>{{t .Lang "proxy.cert_title"}}</h2>
+  <p class="muted">{{t .Lang "proxy.cert_intro"}}</p>
+  <form method="post" action="/settings/proxy-cert" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="proxy_token_id">{{t .Lang "proxy.cert_token"}}</label>
+    <select id="proxy_token_id" name="token_id">
+      <option value=""{{if eq $p.ProxyTokenID 0}} selected{{end}}>{{t .Lang "proxy.cert_manual_option"}}</option>
+      {{range $p.Tokens}}<option value="{{.ID}}"{{if eq .ID $p.ProxyTokenID}} selected{{end}}>{{.Label}} (…{{.Last4}})</option>{{end}}
+    </select>
+    {{if $p.ProxyTokenOther}}<p class="muted">{{t .Lang "proxy.cert_token_other" $p.ProxyTokenID}}</p>{{end}}
+    <button type="submit">{{t .Lang "common.save"}}</button>
+  </form>
+  {{if not $p.Tokens}}<p>{{t .Lang "dns.cf_no_tokens"}} <a href="/cloudflare/tokens?return=/settings">{{t .Lang "dns.cf_add_token"}}</a></p>{{end}}
+  <p class="muted">{{t .Lang "proxy.cert_dns01_hint"}}</p>
+  <p class="muted">{{t .Lang "proxy.cert_manual_hint" $p.CertsDir}}</p>
+</section>
+{{end}}
+
 <section>
   <h2>{{t .Lang "relay.title"}}</h2>
   <p class="muted">{{t .Lang "relay.settings_hint"}} <a href="/settings/relay">{{t .Lang "relay.settings_link"}}</a></p>

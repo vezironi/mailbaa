@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"mailbaa/internal/dnsplan"
@@ -22,6 +23,12 @@ type settingsPage struct {
 	Check      *checkView // last server DNS check, nil when never checked
 	Error      string
 	Require2FA bool // the require_2fa setting
+	// Proxy mode: the DNS-01 certificate token (0 = manual files);
+	// ProxyTokenOther: the chosen token is another super admin's.
+	Proxy           bool
+	ProxyTokenID    int64
+	ProxyTokenOther bool
+	CertsDir        string
 }
 
 // parseIPv4 accepts a dotted IPv4 address only ("" is allowed).
@@ -133,6 +140,22 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	if page.Tokens, err = s.store.ListCFTokens(a.ID); err != nil {
 		s.serverError(w, r, err)
 		return
+	}
+	if s.cfg.Proxy.Enabled {
+		page.Proxy, page.CertsDir = true, s.cfg.Proxy.CertsDir
+		v, err := s.store.GetSetting(ProxyCertTokenSetting)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.serverError(w, r, err)
+			return
+		}
+		if id, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+			page.ProxyTokenID, page.ProxyTokenOther = id, true
+			for _, t := range page.Tokens {
+				if t.ID == id {
+					page.ProxyTokenOther = false
+				}
+			}
+		}
 	}
 	t, errKey, err := s.serverTarget()
 	if err != nil {

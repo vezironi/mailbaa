@@ -7,6 +7,8 @@ set -eu
 : "${MAILBAA_HOSTNAME:?MAILBAA_HOSTNAME is required}"
 MAILBAA_ACME="${MAILBAA_ACME:-true}"
 MAILBAA_ACME_EMAIL="${MAILBAA_ACME_EMAIL:-}"
+MAILBAA_PROXY="${MAILBAA_PROXY:-false}"
+MAILBAA_TRUSTED_PROXY="${MAILBAA_TRUSTED_PROXY:-}"
 
 DB=/data/db/mailbaa.db
 PANEL_DB=/data/panel/panel.db
@@ -56,7 +58,15 @@ if [ "$#" -gt 0 ]; then
 fi
 
 set -- serve -db "$DB" -panel-db "$PANEL_DB" -dkim-dir /data/dkim -certs-dir /data/certs -agent-token /data/agent/token \
-	-backup-dir /data/backups \
-	-http :80 -https :443 -hostname "$MAILBAA_HOSTNAME" -acme="$MAILBAA_ACME"
+	-backup-dir /data/backups -hostname "$MAILBAA_HOSTNAME" -acme="$MAILBAA_ACME"
+# Proxy mode (docker-compose.proxy.yml): plain HTTP on :8080, published on
+# the host's 127.0.0.1:8080 only, behind the host's reverse proxy; the
+# certificate comes from Cloudflare DNS-01 or is placed in /data/certs.
+if [ "$MAILBAA_PROXY" = true ]; then
+	set -- "$@" -proxy -listen :8080
+	[ -n "$MAILBAA_TRUSTED_PROXY" ] && set -- "$@" -trusted-proxy "$MAILBAA_TRUSTED_PROXY"
+else
+	set -- "$@" -http :80 -https :443
+fi
 [ -n "$MAILBAA_ACME_EMAIL" ] && set -- "$@" -acme-email "$MAILBAA_ACME_EMAIL"
 exec /usr/local/bin/mailbaa "$@"

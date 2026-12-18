@@ -71,6 +71,10 @@ services:
       # are never blocked by the brute-force guard; only dovecot (.10) may
       # call the auth policy endpoint.
       MAILBAA_IP_PREFIX: ${MAILBAA_IP_PREFIX:-172.31.250}
+      # Proxy mode: set by docker-compose.proxy.yml (install.sh writes
+      # COMPOSE_FILE into .env); see that file.
+      MAILBAA_PROXY: ${MAILBAA_PROXY:-false}
+      MAILBAA_TRUSTED_PROXY: ${MAILBAA_TRUSTED_PROXY:-}
     # Lets the unprivileged panel (UID 5002) bind :80/:443 in its namespace.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0

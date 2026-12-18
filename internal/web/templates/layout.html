@@ -53,6 +53,7 @@
   {{end}}
 </header>
 <main>
+{{with .CertWarn}}<p class="error" role="alert"><strong>{{t $.Lang .}}</strong></p>{{end}}
 {{template "content" .}}
 </main>
 </body>

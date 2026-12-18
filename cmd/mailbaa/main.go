@@ -23,6 +23,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-acme/lego/v4/challenge"
+	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
+
 	"mailbaa/internal/agent"
 	"mailbaa/internal/db"
 	"mailbaa/internal/dkim"
@@ -285,6 +288,15 @@ type serveConfig struct {
 	// BackupDir is the panel's backup volume (/data/backups): scheduled
 	// backups go to its "scheduled" subdirectory; empty = off.
 	BackupDir string
+	// Proxy: the panel runs behind a reverse proxy (plain HTTP on one
+	// listener; certificate via Cloudflare DNS-01 or placed by hand).
+	Proxy bool
+	// OnCertTokenChanged is passed to web.ProxyConfig (not a flag):
+	// serve points it at the ACME managers' Nudge.
+	OnCertTokenChanged func()
+	// SetCertToken, when set, receives the source of the Cloudflare token
+	// for the proxy-mode DNS-01 certificate (web.ProxyCertToken); not a flag.
+	SetCertToken func(func() (string, error))
 }
 
 // scheduledDir is where the scheduled backups go ("" when off).
@@ -460,7 +472,11 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
 		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g, RelayFile: relayFile, Sieve: sieveOpen,
-		Backup: web.BackupConfig{Dir: scheduledDir(cfg.BackupDir), SecretKeyFile: cfg.SecretKeyPath, AgentDir: agentDir(cfg.AgentTokenPath)}})
+		Backup: web.BackupConfig{Dir: scheduledDir(cfg.BackupDir), SecretKeyFile: cfg.SecretKeyPath, AgentDir: agentDir(cfg.AgentTokenPath)},
+		Proxy:  web.ProxyConfig{Enabled: cfg.Proxy, CertsDir: cfg.CertsDir, OnCertTokenChanged: cfg.OnCertTokenChanged}})
+	if cfg.SetCertToken != nil {
+		cfg.SetCertToken(func() (string, error) { return web.ProxyCertToken(st, secretKey) })
+	}
 	if cfg.SetGuard != nil {
 		cfg.SetGuard(g)
 	}
@@ -559,7 +575,53 @@ func newServer(h http.Handler) *http.Server {
 	}
 }
 
+// dnsProviderFunc builds the proxy-mode DNS-01 provider for each ACME
+// order from the chosen Cloudflare token (token is web.ProxyCertToken). No
+// usable token chosen is tlscert.ErrNoDNSProvider (the manual files stay).
+func dnsProviderFunc(token func() (string, error), newProvider func(token string) (challenge.Provider, error)) func() (challenge.Provider, error) {
+	return func() (challenge.Provider, error) {
+		if token == nil {
+			return nil, tlscert.ErrNoDNSProvider
+		}
+		tok, err := token()
+		if errors.Is(err, web.ErrNoProxyCertToken) {
+			return nil, fmt.Errorf("%w: %v", tlscert.ErrNoDNSProvider, err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return newProvider(tok)
+	}
+}
+
+// newCloudflareProvider is lego's Cloudflare DNS provider configured with
+// token only (no credentials from the environment, nothing logged). During
+// an order it creates and removes the _acme-challenge TXT record and
+// touches nothing else.
+func newCloudflareProvider(token string) (challenge.Provider, error) {
+	cfg := cloudflare.NewDefaultConfig()
+	cfg.AuthToken = token
+	cfg.AuthEmail, cfg.AuthKey, cfg.ZoneToken = "", "", ""
+	p, err := cloudflare.NewDNSProviderConfig(cfg)
+	if err != nil {
+		// Never wrap: the message could quote the configuration.
+		return nil, errors.New("cloudflare DNS-01 provider: invalid configuration")
+	}
+	return p, nil
+}
+
+const defaultProxyListen = "127.0.0.1:8080"
+
 func runServe(args []string, stdout io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, args, stdout, nil)
+}
+
+// serve runs the panel until parent is cancelled. ready, when set, receives
+// the bound listener addresses by name (http and https, or proxy; internal;
+// policy) once every listener is bound (tests).
+func serve(parent context.Context, args []string, stdout io.Writer, ready func(map[string]string)) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	var cfg serveConfig
@@ -570,20 +632,45 @@ func runServe(args []string, stdout io.Writer) int {
 	fs.StringVar(&cfg.DKIMDir, "dkim-dir", "/data/dkim", "DKIM key directory")
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
 	fs.StringVar(&cfg.BackupDir, "backup-dir", "", "backup volume (scheduled backups go to <dir>/scheduled); empty = off")
-	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
-	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel)")
+	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS); unused with -proxy")
+	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel); unused with -proxy")
 	internalAddr := fs.String("internal", ":8081", "internal listen address (Dovecot auth policy, rspamd settings map; never publish it); empty = off")
 	policyAddr := fs.String("policy", ":10031", "Postfix policy (send limit) listen address; answers only Postfix's fixed address; never publish it; empty = off")
 	fs.StringVar(&cfg.Hostname, "hostname", "", "mail server hostname (required)")
-	fs.BoolVar(&cfg.ACME, "acme", true, "obtain and renew a Let's Encrypt certificate via HTTP-01")
+	fs.BoolVar(&cfg.ACME, "acme", true, "obtain and renew a Let's Encrypt certificate (HTTP-01; with -proxy DNS-01 with the Cloudflare token chosen in Settings)")
 	fs.StringVar(&cfg.ACMEEmail, "acme-email", "", "ACME account contact email (optional)")
 	fs.BoolVar(&cfg.ACMEStaging, "acme-staging", false, "use the Let's Encrypt staging directory")
+	fs.BoolVar(&cfg.Proxy, "proxy", false, "proxy mode: serve the panel over plain HTTP on -listen behind a reverse proxy (no :80/:443)")
+	listen := fs.String("listen", "", "proxy mode listen address (default "+defaultProxyListen+")")
+	trustedFlag := fs.String("trusted-proxy", "", "proxy mode: CIDRs whose X-Forwarded-For is believed (default: the compose gateway <MAILBAA_IP_PREFIX>.1/32)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	// extra is set below (it needs the store) before any request is served.
+	var trusted []netip.Prefix
+	if cfg.Proxy {
+		if *listen == "" {
+			*listen = defaultProxyListen
+		}
+		v := *trustedFlag
+		if strings.TrimSpace(v) == "" {
+			// The host's reverse proxy reaches the published port through
+			// the compose network gateway.
+			v = ipPrefix() + ".1/32"
+		}
+		var err error
+		if trusted, err = web.ParseTrustedProxies(v); err != nil {
+			fmt.Fprintln(stdout, "error: -trusted-proxy:", err)
+			return 2
+		}
+	}
+	// extra and mgr are set below (they need the store) before any request
+	// is served; both Nudges are safe on nil.
 	var extra *tlscert.ExtraManager
+	var mgr *tlscert.Manager
 	cfg.OnDomainsChanged = func() { extra.Nudge() }
+	cfg.OnCertTokenChanged = func() { mgr.Nudge(); extra.Nudge() }
+	var certTok func() (string, error)
+	cfg.SetCertToken = func(f func() (string, error)) { certTok = f }
 	var internalH http.Handler
 	cfg.SetInternal = func(h http.Handler) { internalH = h }
 	var g *guard.Guard
@@ -600,54 +687,72 @@ func runServe(args []string, stdout io.Writer) int {
 	hostname := strings.TrimSpace(cfg.Hostname)
 
 	logf := func(format string, a ...any) { fmt.Fprintf(stdout, format+"\n", a...) }
-	var mgr *tlscert.Manager
 	var challenge http.Handler
 	if cfg.ACME {
 		mgr = &tlscert.Manager{
 			Dir: cfg.CertsDir, Hostname: hostname, Email: cfg.ACMEEmail, Staging: cfg.ACMEStaging,
 			Logf: logf,
 		}
-		challenge = mgr.ChallengeHandler()
+		if cfg.Proxy {
+			// Port 80 belongs to the reverse proxy: DNS-01 only (main and
+			// extra names), no challenge handler.
+			mgr.DNSProvider = dnsProviderFunc(certTok, newCloudflareProvider)
+		} else {
+			challenge = mgr.ChallengeHandler()
+		}
 		extra = newExtraManager(cfg.CertsDir, st, mgr, dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")), logf)
 	}
 
-	httpSrv := newServer(newHTTPRedirectHandler(hostname, challenge, web.AutoconfigHandler(st)))
-	httpsSrv := newServer(h)
-	certSrc := tlscert.NewCertSource(cfg.CertsDir)
-	if extra != nil {
-		extra.Source = certSrc
-	}
-	httpsSrv.TLSConfig = &tls.Config{
-		MinVersion:     tls.VersionTLS12,
-		GetCertificate: certSrc.GetCertificate,
-	}
-
-	// Bind both ports before serving so bind errors surface immediately and
+	// Bind every port before serving so bind errors surface immediately and
 	// :80 is reachable before the first ACME order starts.
-	httpLn, err := net.Listen("tcp", cfg.HTTPAddr)
-	if err != nil {
-		fmt.Fprintln(stdout, "error:", err)
-		return 1
+	type listener struct {
+		name   string
+		srv    *http.Server
+		ln     net.Listener
+		useTLS bool
 	}
-	httpsLn, err := net.Listen("tcp", cfg.HTTPSAddr)
-	if err != nil {
-		httpLn.Close()
-		fmt.Fprintln(stdout, "error:", err)
-		return 1
+	var lns []listener
+	closeAll := func() {
+		for _, l := range lns {
+			l.ln.Close()
+		}
 	}
-
-	servers := []*http.Server{httpSrv, httpsSrv}
-	var internalSrv *http.Server
-	var internalLn net.Listener
-	if *internalAddr != "" && internalH != nil {
-		if internalLn, err = net.Listen("tcp", *internalAddr); err != nil {
-			httpLn.Close()
-			httpsLn.Close()
+	bind := func(name, addr string, srv *http.Server, useTLS bool) bool {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			closeAll()
 			fmt.Fprintln(stdout, "error:", err)
+			return false
+		}
+		lns = append(lns, listener{name, srv, ln, useTLS})
+		return true
+	}
+	if cfg.Proxy {
+		// Plain HTTP for the reverse proxy, which terminates TLS. The panel
+		// routes include the autoconfig paths, so the proxy's port-80 site
+		// for autoconfig.<domain> can forward here too.
+		if !bind("proxy", *listen, newServer(web.ProxyHeaders(h, trusted)), false) {
 			return 1
 		}
-		internalSrv = newServer(internalH)
-		servers = append(servers, internalSrv)
+	} else {
+		httpSrv := newServer(newHTTPRedirectHandler(hostname, challenge, web.AutoconfigHandler(st)))
+		httpsSrv := newServer(h)
+		certSrc := tlscert.NewCertSource(cfg.CertsDir)
+		if extra != nil {
+			extra.Source = certSrc
+		}
+		httpsSrv.TLSConfig = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: certSrc.GetCertificate,
+		}
+		if !bind("http", cfg.HTTPAddr, httpSrv, false) || !bind("https", cfg.HTTPSAddr, httpsSrv, true) {
+			return 1
+		}
+	}
+	if *internalAddr != "" && internalH != nil {
+		if !bind("internal", *internalAddr, newServer(internalH), false) {
+			return 1
+		}
 	} else {
 		fmt.Fprintln(stdout, "WARNING: internal listener off; Dovecot auth policy (brute-force protection for mail logins) and the per-domain spam action unavailable")
 	}
@@ -656,11 +761,7 @@ func runServe(args []string, stdout io.Writer) int {
 	var policyLn net.Listener
 	if *policyAddr != "" && lim != nil {
 		if policyLn, err = net.Listen("tcp", *policyAddr); err != nil {
-			httpLn.Close()
-			httpsLn.Close()
-			if internalLn != nil {
-				internalLn.Close()
-			}
+			closeAll()
 			fmt.Fprintln(stdout, "error:", err)
 			return 1
 		}
@@ -669,17 +770,24 @@ func runServe(args []string, stdout io.Writer) int {
 		fmt.Fprintln(stdout, "WARNING: policy listener off; hourly send limits are not enforced")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := context.WithCancel(parent)
 	defer stop()
-	errc := make(chan error, len(servers)+1)
-	go func() { errc <- httpSrv.Serve(httpLn) }()
-	go func() { errc <- httpsSrv.ServeTLS(httpsLn, "", "") }()
-	if internalSrv != nil {
-		go func() { errc <- internalSrv.Serve(internalLn) }()
+	errc := make(chan error, len(lns)+1)
+	bound := map[string]string{}
+	for _, l := range lns {
+		bound[l.name] = l.ln.Addr().String()
+		if l.useTLS {
+			go func() { errc <- l.srv.ServeTLS(l.ln, "", "") }()
+		} else {
+			go func() { errc <- l.srv.Serve(l.ln) }()
+		}
+	}
+	if _, ok := bound["internal"]; ok {
 		fmt.Fprintf(stdout, "internal listener on %s (auth policy, rspamd settings)\n", *internalAddr)
 	}
 	limDone, limStop := make(chan struct{}), make(chan struct{})
 	if policySrv != nil {
+		bound["policy"] = policyLn.Addr().String()
 		go func() { errc <- policySrv.Serve(policyLn) }()
 		fmt.Fprintf(stdout, "policy listener on %s (send limit; only %s)\n", *policyAddr, postfixAddr)
 		// Counters reach the panel DB once a minute, and once more at
@@ -688,7 +796,17 @@ func runServe(args []string, stdout io.Writer) int {
 	} else {
 		close(limDone)
 	}
-	fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
+	if cfg.Proxy {
+		fmt.Fprintf(stdout, "panel listening on %s (proxy mode, plain HTTP; X-Forwarded-For trusted from %s)\n", bound["proxy"], web.FormatPrefixes(trusted))
+		if !cfg.ACME {
+			fmt.Fprintf(stdout, "WARNING: proxy mode with ACME off: Postfix/Dovecot use the certificate files in %s as they are\n", cfg.CertsDir)
+		}
+	} else {
+		fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
+	}
+	if ready != nil {
+		ready(bound)
+	}
 	if mgr != nil {
 		go mgr.Run(ctx)
 	}
@@ -725,11 +843,11 @@ func runServe(args []string, stdout io.Writer) int {
 	stop() // also stops the ACME renewal loop
 	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	shutErr := make(chan error, len(servers))
-	for _, srv := range servers {
-		go func() { shutErr <- srv.Shutdown(shutCtx) }()
+	shutErr := make(chan error, len(lns))
+	for _, l := range lns {
+		go func() { shutErr <- l.srv.Shutdown(shutCtx) }()
 	}
-	for range servers {
+	for range lns {
 		if err := <-shutErr; err != nil {
 			fmt.Fprintln(stdout, "error: shutdown:", err)
 			code = 1
