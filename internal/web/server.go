@@ -21,6 +21,7 @@ import (
 	"mailbaa/internal/authz"
 	"mailbaa/internal/cloudflare"
 	"mailbaa/internal/dnscheck"
+	"mailbaa/internal/guard"
 	"mailbaa/internal/i18n"
 	"mailbaa/internal/store"
 )
@@ -60,19 +61,28 @@ type Config struct {
 	// Agents are the mailbaa-agent clients (queue, logs, quota, Maildir
 	// removal); a nil agent makes its pages show "unavailable".
 	Agents Agents
+	// Guard is the brute-force guard shared with the Dovecot auth policy
+	// endpoint (PolicyHandler); nil builds one on PanelDB with no exempt
+	// addresses. The stored allowlist (setting guard_allowlist) is loaded
+	// into it by New.
+	Guard *guard.Guard
+	// Sleep delays answers to exempt clients over the failure threshold;
+	// defaults to time.Sleep (tests record instead).
+	Sleep func(time.Duration)
 }
 
 // Server is the panel HTTP handler.
 type Server struct {
-	cfg     Config
-	store   *store.Store
-	now     func() time.Time
-	root    *http.ServeMux // public routes; everything else falls through to app
-	app     *http.ServeMux // routes that require a session (and CSRF on unsafe methods)
-	tmpl    map[string]*template.Template
-	limiter *loginLimiter
-	// apiLimiter counts failed API key lookups per IP, apart from logins.
-	apiLimiter *loginLimiter
+	cfg   Config
+	store *store.Store
+	now   func() time.Time
+	root  *http.ServeMux // public routes; everything else falls through to app
+	app   *http.ServeMux // routes that require a session (and CSRF on unsafe methods)
+	tmpl  map[string]*template.Template
+	// guard counts failed logins (bucket "login"), API key lookups ("api")
+	// and, via Dovecot, mail logins ("mail") per client.
+	guard *guard.Guard
+	sleep func(time.Duration)
 
 	applyMu  sync.Mutex
 	applying map[string]bool // DNS apply in progress, by target key
@@ -100,20 +110,30 @@ func New(cfg Config) http.Handler {
 	if cfg.Dialer == nil {
 		cfg.Dialer = &net.Dialer{}
 	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = time.Sleep
+	}
+	if cfg.Guard == nil {
+		g, err := guard.New(guard.Options{Store: guard.NewSQLStore(cfg.PanelDB)})
+		if err != nil {
+			log.Printf("web: %v", err)
+		}
+		cfg.Guard = g
+	}
 	s := &Server{
-		cfg:     cfg,
-		store:   store.New(cfg.DB, cfg.PanelDB),
-		now:     cfg.Now,
-		root:    http.NewServeMux(),
-		app:     http.NewServeMux(),
-		limiter: newLoginLimiter(10, 15*time.Minute),
-
-		apiLimiter: newLoginLimiter(10, 15*time.Minute),
-		applying:   map[string]bool{},
+		cfg:      cfg,
+		store:    store.New(cfg.DB, cfg.PanelDB),
+		now:      cfg.Now,
+		root:     http.NewServeMux(),
+		app:      http.NewServeMux(),
+		guard:    cfg.Guard,
+		sleep:    cfg.Sleep,
+		applying: map[string]bool{},
 
 		checkMinBudget: 15 * time.Second,
 	}
 	s.tmpl = mustParseTemplates()
+	s.loadAllowlist()
 	s.routes()
 	return s
 }
@@ -210,6 +230,12 @@ func (s *Server) routes() {
 	s.app.HandleFunc("POST /queue/{id}/requeue", s.handleQueueRequeue)
 	s.app.HandleFunc("GET /logs", s.handleLogs)
 	s.app.HandleFunc("GET /resources", s.handleResources)
+
+	// Brute-force guard: blocks and allowlist, super admins only
+	// (handlers_guard.go).
+	s.app.HandleFunc("GET /security", s.handleSecurity)
+	s.app.HandleFunc("POST /security/unblock", s.handleSecurityUnblock)
+	s.app.HandleFunc("POST /security/allowlist", s.handleSecurityAllowlist)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

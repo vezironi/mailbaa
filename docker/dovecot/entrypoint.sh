@@ -17,6 +17,29 @@ until [ -s /data/certs/fullchain.pem ] && [ -s /data/certs/privkey.pem ]; do
 	sleep 2
 done
 
+# Auth policy secrets (R26): the panel writes them 0600 into /data/agent,
+# which only root reads here; doveconf is parsed by the root master
+# process, so the include is root-only too.
+until [ -s /data/agent/policy_nonce ] && [ -s /data/agent/policy_token ]; do
+	echo "dovecot: waiting for /data/agent/policy_{nonce,token}"
+	sleep 2
+done
+nonce="$(tr -d '[:space:]' </data/agent/policy_nonce)"
+ptok="$(tr -d '[:space:]' </data/agent/policy_token)"
+for v in "$nonce" "$ptok"; do
+	printf '%s' "$v" | grep -qxE '[0-9a-f]{64}' || {
+		echo "dovecot: /data/agent/policy_nonce or policy_token is not a 64-digit hex token" >&2
+		exit 1
+	}
+done
+umask 077
+printf 'auth_policy_hash_nonce = %s\nauth_policy_server_api_header = "Authorization: Bearer %s"\n' "$nonce" "$ptok" >/etc/dovecot/policy.conf.tmp
+chown root:root /etc/dovecot/policy.conf.tmp
+chmod 0600 /etc/dovecot/policy.conf.tmp
+mv /etc/dovecot/policy.conf.tmp /etc/dovecot/policy.conf
+umask 022
+unset nonce ptok
+
 watch_certs() {
 	while true; do
 		inotifywait -m -q -e close_write,moved_to --format '%f' /data/certs |

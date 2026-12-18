@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"mailbaa/internal/db"
 	"mailbaa/internal/dkim"
 	"mailbaa/internal/dnscheck"
+	"mailbaa/internal/guard"
 	"mailbaa/internal/secret"
 	"mailbaa/internal/store"
 	"mailbaa/internal/tlscert"
@@ -64,6 +66,11 @@ const (
 	defaultPanelDB   = "/data/panel/panel.db"
 	defaultSecretKey = "/data/panel/secret.key"
 	defaultAgentTok  = "/data/agent/token"
+	defaultIPPrefix  = "172.31.250"
+	// Next to the agent token (same volume, same 0600 panel-owned files):
+	// the Dovecot entrypoint (root) copies them into a root-only include.
+	policyNonceFile = "policy_nonce" // auth_policy_hash_nonce
+	policyTokenFile = "policy_token" // Authorization: Bearer for /auth-policy
 )
 
 // openStore opens and migrates the mail DB and the panel-only DB. The panel
@@ -181,6 +188,19 @@ type serveConfig struct {
 	// OnDomainsChanged is passed to web.Config (not a flag): runServe
 	// points it at the extra certificate manager's Nudge.
 	OnDomainsChanged func()
+	// SetInternal, when set, receives the internal listener's handler
+	// (Dovecot auth policy); not a flag. It is only called when the agent
+	// token directory (and so the policy token) is configured.
+	SetInternal func(http.Handler)
+}
+
+// ipPrefix is MAILBAA_IP_PREFIX (first three octets of the compose
+// network), defaulting to the compose default.
+func ipPrefix() string {
+	if v := strings.TrimSpace(os.Getenv("MAILBAA_IP_PREFIX")); v != "" {
+		return v
+	}
+	return defaultIPPrefix
 }
 
 // prepare runs migrations, records the hostname, writes the DKIM files,
@@ -207,9 +227,25 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("secret key: %w", err)
 	}
+	prefix := ipPrefix()
+	exempt, err := guard.ServiceExempt(prefix)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("MAILBAA_IP_PREFIX: %w", err)
+	}
+	var policyTok string
 	if cfg.AgentTokenPath != "" {
-		if err := agent.EnsureToken(cfg.AgentTokenPath, func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }); err != nil {
+		logf := func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }
+		if err := agent.EnsureToken(cfg.AgentTokenPath, logf); err != nil {
 			return nil, nil, nil, fmt.Errorf("agent token: %w", err)
+		}
+		dir := filepath.Dir(cfg.AgentTokenPath)
+		for _, name := range []string{policyNonceFile, policyTokenFile} {
+			if err := agent.EnsureToken(filepath.Join(dir, name), logf); err != nil {
+				return nil, nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		if policyTok, err = agent.ReadToken(filepath.Join(dir, policyTokenFile)); err != nil {
+			return nil, nil, nil, fmt.Errorf("%s: %w", policyTokenFile, err)
 		}
 	}
 	st, closeDBs, err := openStore(cfg.DBPath, cfg.PanelDBPath)
@@ -246,10 +282,21 @@ func prepare(cfg serveConfig, out io.Writer) (http.Handler, *store.Store, func()
 			agents = web.Agents{Postfix: agent.NewClient("http://postfix:8700", tok), Dovecot: agent.NewClient("http://dovecot:8700", tok)}
 		}
 	}
+	// The gateway and the service addresses are never blocked (Docker's
+	// userland proxy shows every proxied client as the gateway).
+	g, err := guard.New(guard.Options{Store: guard.NewSQLStore(st.PanelDB), Exempt: exempt,
+		Logf: func(f string, a ...any) { fmt.Fprintf(out, f+"\n", a...) }})
+	if err != nil {
+		fmt.Fprintf(out, "WARNING: %v; starting without stored blocks\n", err)
+	}
 	h := web.New(web.Config{DB: st.DB, PanelDB: st.PanelDB, DKIMDir: cfg.DKIMDir, SecretKey: secretKey, SecureCookies: true,
 		DefaultPublicIP:  os.Getenv("MAILBAA_PUBLIC_IP"),
 		Resolver:         dnscheck.NewResolver(os.Getenv("MAILBAA_DNS_SERVER")),
-		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents})
+		OnDomainsChanged: cfg.OnDomainsChanged, Agents: agents, Guard: g})
+	if cfg.SetInternal != nil && policyTok != "" {
+		dovecot := netip.MustParseAddr(prefix + ".10") // validated by ServiceExempt
+		cfg.SetInternal(web.PolicyHandler(g, dovecot, policyTok, nil))
+	}
 	return h, st, closeDBs, nil
 }
 
@@ -340,6 +387,7 @@ func runServe(args []string, stdout io.Writer) int {
 	fs.StringVar(&cfg.CertsDir, "certs-dir", "/data/certs", "certificate directory (fullchain.pem, privkey.pem)")
 	fs.StringVar(&cfg.HTTPAddr, "http", ":80", "HTTP listen address (ACME challenges + redirect to HTTPS)")
 	fs.StringVar(&cfg.HTTPSAddr, "https", ":443", "HTTPS listen address (panel)")
+	internalAddr := fs.String("internal", ":8081", "internal listen address (Dovecot auth policy; never publish it); empty = off")
 	fs.StringVar(&cfg.Hostname, "hostname", "", "mail server hostname (required)")
 	fs.BoolVar(&cfg.ACME, "acme", true, "obtain and renew a Let's Encrypt certificate via HTTP-01")
 	fs.StringVar(&cfg.ACMEEmail, "acme-email", "", "ACME account contact email (optional)")
@@ -350,6 +398,8 @@ func runServe(args []string, stdout io.Writer) int {
 	// extra is set below (it needs the store) before any request is served.
 	var extra *tlscert.ExtraManager
 	cfg.OnDomainsChanged = func() { extra.Nudge() }
+	var internalH http.Handler
+	cfg.SetInternal = func(h http.Handler) { internalH = h }
 	h, st, closeDB, err := prepare(cfg, stdout)
 	if err != nil {
 		fmt.Fprintln(stdout, "error:", err)
@@ -395,11 +445,31 @@ func runServe(args []string, stdout io.Writer) int {
 		return 1
 	}
 
+	servers := []*http.Server{httpSrv, httpsSrv}
+	var internalSrv *http.Server
+	var internalLn net.Listener
+	if *internalAddr != "" && internalH != nil {
+		if internalLn, err = net.Listen("tcp", *internalAddr); err != nil {
+			httpLn.Close()
+			httpsLn.Close()
+			fmt.Fprintln(stdout, "error:", err)
+			return 1
+		}
+		internalSrv = newServer(internalH)
+		servers = append(servers, internalSrv)
+	} else {
+		fmt.Fprintln(stdout, "WARNING: internal listener off; Dovecot auth policy (brute-force protection for mail logins) unavailable")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, 2)
+	errc := make(chan error, len(servers))
 	go func() { errc <- httpSrv.Serve(httpLn) }()
 	go func() { errc <- httpsSrv.ServeTLS(httpsLn, "", "") }()
+	if internalSrv != nil {
+		go func() { errc <- internalSrv.Serve(internalLn) }()
+		fmt.Fprintf(stdout, "internal listener on %s (auth policy)\n", *internalAddr)
+	}
 	fmt.Fprintf(stdout, "panel listening on %s (https), %s (http)\n", cfg.HTTPSAddr, cfg.HTTPAddr)
 	if mgr != nil {
 		go mgr.Run(ctx)
@@ -429,10 +499,11 @@ func runServe(args []string, stdout io.Writer) int {
 	stop() // also stops the ACME renewal loop
 	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	shutErr := make(chan error, 2)
-	go func() { shutErr <- httpSrv.Shutdown(shutCtx) }()
-	go func() { shutErr <- httpsSrv.Shutdown(shutCtx) }()
-	for range 2 {
+	shutErr := make(chan error, len(servers))
+	for _, srv := range servers {
+		go func() { shutErr <- srv.Shutdown(shutCtx) }()
+	}
+	for range servers {
 		if err := <-shutErr; err != nil {
 			fmt.Fprintln(stdout, "error: shutdown:", err)
 			code = 1

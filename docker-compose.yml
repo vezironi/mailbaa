@@ -14,6 +14,10 @@
 # never published and needs the token in the mb-agent volume. The token is
 # 0600 5002:5002 (panel user) in a 0700 directory: the agents run as root
 # and read it; no daemon user (postfix, dovecot) can.
+# The panel's internal listener :8081 (never published) answers Dovecot's
+# auth policy requests (brute-force protection) only from dovecot's fixed
+# address with a token; the Dovecot entrypoint (root) copies that token and
+# the hash nonce from mb-agent into a root-only config include.
 name: mailbaa
 
 x-common: &common
@@ -41,6 +45,10 @@ services:
       # DNS server for the health check, DKIM activation and the extra
       # certificates (e.g. 1.1.1.1:53); empty = the system resolver.
       MAILBAA_DNS_SERVER: ${MAILBAA_DNS_SERVER:-}
+      # Internal network prefix: the gateway (.1) and the service addresses
+      # are never blocked by the brute-force guard; only dovecot (.10) may
+      # call the auth policy endpoint.
+      MAILBAA_IP_PREFIX: ${MAILBAA_IP_PREFIX:-172.31.250}
     # Lets the unprivileged panel (UID 5002) bind :80/:443 in its namespace.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0

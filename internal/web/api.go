@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mailbaa/internal/guard"
 	"mailbaa/internal/store"
 )
 
@@ -59,7 +60,7 @@ func bearerToken(r *http.Request) string {
 }
 
 // withAPIKey authenticates the bearer key. Unknown keys count against a
-// per-IP failure budget of their own (apiLimiter, not the login one); valid
+// per-IP failure budget of their own (guard bucket "api", not the login one); valid
 // keys use no slot. An IP over budget gets 429 before any lookup, so it
 // cannot keep testing keys.
 func (s *Server) withAPIKey(next http.Handler) http.Handler {
@@ -70,19 +71,21 @@ func (s *Server) withAPIKey(next http.Handler) http.Handler {
 			return
 		}
 		ip, at := clientIP(r), s.now()
-		if s.apiLimiter.blocked(ip, at) {
+		tk, ok := s.guard.Reserve(guard.API, ip, at)
+		if !ok {
 			apiError(w, http.StatusTooManyRequests, "rate_limited")
 			return
 		}
+		if tk.Delay > 0 {
+			s.sleep(tk.Delay)
+		}
 		adminID, err := s.store.LookupAPIKey(key, at)
 		if errors.Is(err, store.ErrNotFound) {
-			if !s.apiLimiter.reserve(ip, at) {
-				apiError(w, http.StatusTooManyRequests, "rate_limited")
-				return
-			}
+			tk.Fail()
 			apiError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		tk.Release()
 		if err != nil {
 			s.apiInternal(w, r, err)
 			return

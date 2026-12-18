@@ -201,17 +201,12 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip, at := clientIP(r), s.now()
-	if !s.limiter.reserve(ip, at) {
-		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+	tk, ok := s.reserveLogin(w, r)
+	if !ok {
 		return
 	}
 	failed := false
-	defer func() {
-		if !failed {
-			s.limiter.release(ip, at)
-		}
-	}()
+	defer func() { tk.Done(failed) }()
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	c, err := r.Cookie(loginCSRFCookie)
 	if err != nil || c.Value == "" || !tokensEqual(c.Value, r.PostFormValue("csrf")) {

@@ -310,6 +310,59 @@ func TestPrepareCreatesAgentToken(t *testing.T) {
 	}
 }
 
+func TestPrepareAuthPolicy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MAILBAA_IP_PREFIX", "10.88.7")
+	var internal http.Handler
+	cfg := serveConfig{DBPath: filepath.Join(dir, "s.db"), PanelDBPath: filepath.Join(dir, "panel", "p.db"), SecretKeyPath: filepath.Join(dir, "panel", "secret.key"), DKIMDir: filepath.Join(dir, "dkim"), CertsDir: filepath.Join(dir, "certs"), Hostname: "mail.example.com",
+		AgentTokenPath: filepath.Join(dir, "agent", "token"), SetInternal: func(h http.Handler) { internal = h }}
+	_, _, closeFn, err := prepare(cfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFn()
+	var toks []string
+	for _, name := range []string{"policy_nonce", "policy_token"} {
+		b, err := os.ReadFile(filepath.Join(dir, "agent", name))
+		if err != nil {
+			t.Fatalf("%s not created: %v", name, err)
+		}
+		toks = append(toks, strings.TrimSpace(string(b)))
+		if len(toks[len(toks)-1]) != 64 {
+			t.Fatalf("%s = %q", name, b)
+		}
+	}
+	if toks[0] == toks[1] {
+		t.Fatal("nonce and token are the same value")
+	}
+	if internal == nil {
+		t.Fatal("no internal handler")
+	}
+	post := func(from, auth string) int {
+		req := httptest.NewRequest("POST", "/auth-policy?command=allow", strings.NewReader(`{"remote":"192.0.2.1"}`))
+		req.RemoteAddr = from
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		internal.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := post("10.88.7.10:1000", "Bearer "+toks[1]); c != 200 {
+		t.Fatalf("dovecot with token: %d", c)
+	}
+	if c := post("10.88.7.10:1000", "Bearer "+toks[0]); c != 401 {
+		t.Fatalf("nonce as token: %d", c)
+	}
+	if c := post("10.88.7.20:1000", "Bearer "+toks[1]); c != 403 {
+		t.Fatalf("other source: %d", c)
+	}
+	t.Setenv("MAILBAA_IP_PREFIX", "10.88")
+	if _, _, _, err := prepare(cfg, io.Discard); err == nil {
+		t.Fatal("bad MAILBAA_IP_PREFIX accepted")
+	}
+}
+
 func TestAgentPing(t *testing.T) {
 	dir := t.TempDir()
 	tokFile := filepath.Join(dir, "token")

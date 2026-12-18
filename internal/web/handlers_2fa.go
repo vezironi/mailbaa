@@ -142,17 +142,13 @@ func (s *Server) handleLogin2FAForm(w http.ResponseWriter, r *http.Request) {
 // POST /login/2fa — failures count against the same per-IP budget as
 // passwords, and each half session allows 5 attempts.
 func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
-	ip, at := clientIP(r), s.now()
-	if !s.limiter.reserve(ip, at) {
-		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+	at := s.now()
+	tk, reserved := s.reserveLogin(w, r)
+	if !reserved {
 		return
 	}
 	failed := false
-	defer func() {
-		if !failed {
-			s.limiter.release(ip, at)
-		}
-	}()
+	defer func() { tk.Done(failed) }()
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	lc, err := r.Cookie(loginCSRFCookie)
 	if err != nil || lc.Value == "" || !tokensEqual(lc.Value, r.PostFormValue("csrf")) {
@@ -399,17 +395,17 @@ func (s *Server) handleAccount2FAEnable(w http.ResponseWriter, r *http.Request) 
 // failures against the login rate limit. On false the caller re-renders
 // with an error, unless limited (then a 429 has been written).
 func (s *Server) checkOwnPassword(w http.ResponseWriter, r *http.Request, pw string) (ok, done bool) {
-	ip, at := clientIP(r), s.now()
-	if !s.limiter.reserve(ip, at) {
-		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+	tk, reserved := s.reserveLogin(w, r)
+	if !reserved {
 		return false, true
 	}
 	me, _ := adminFrom(r)
 	_, err := s.store.CheckAdminLogin(me.Username, pw)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, false // keep the slot: a failed attempt
+		tk.Fail()
+		return false, false
 	}
-	s.limiter.release(ip, at)
+	tk.Release()
 	if err != nil {
 		s.serverError(w, r, err)
 		return false, true
@@ -426,14 +422,13 @@ func (s *Server) checkOwnPassword(w http.ResponseWriter, r *http.Request, pw str
 // limited 429, or 500).
 func (s *Server) guardCode(w http.ResponseWriter, r *http.Request, check func() (bool, error)) (ok, done bool) {
 	me, _ := adminFrom(r)
-	ip, at := clientIP(r), s.now()
-	if !s.limiter.reserve(ip, at) {
-		s.httpError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+	tk, reserved := s.reserveLogin(w, r)
+	if !reserved {
 		return false, true
 	}
-	allowed, err := s.store.ReserveTOTPAttempt(me.ID, at)
+	allowed, err := s.store.ReserveTOTPAttempt(me.ID, s.now())
 	if err != nil || !allowed {
-		s.limiter.release(ip, at)
+		tk.Release()
 		if err != nil {
 			s.serverError(w, r, err)
 		} else {
@@ -443,14 +438,15 @@ func (s *Server) guardCode(w http.ResponseWriter, r *http.Request, check func() 
 	}
 	ok, err = check()
 	if err != nil {
-		s.limiter.release(ip, at)
+		tk.Release()
 		s.serverError(w, r, err)
 		return false, true
 	}
 	if !ok {
+		tk.Fail()
 		return false, false
 	}
-	s.limiter.release(ip, at)
+	tk.Release()
 	if err := s.store.ClearTOTPFailures(me.ID); err != nil {
 		s.serverError(w, r, err)
 		return false, true

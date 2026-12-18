@@ -641,4 +641,63 @@ panel_page /account
 if grep -q "$API_KEY" <<<"$PAGE"; then fail "API key shown again on /account"; fi
 pass "key ${API_KEY:0:7}…: 200 JSON with ornek.test; no key 401; cookie only 401; not shown again"
 
+# ---------------------------------------------------------------------------
+step "19. brute force: 11 wrong IMAP logins block the tester (mail and panel); /security unblocks"
+# Runs last: it blocks the tester's address. The tester is on the internal
+# network but is neither the gateway nor a fixed service address.
+TIP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${DC[@]}" ps -q tester)")"
+[ -n "$TIP" ] || fail "no tester IP"
+# Policy secrets: root-only include in dovecot, unreadable by the daemon.
+perm="$("${DC[@]}" exec -T dovecot stat -c '%a %U:%G' /etc/dovecot/policy.conf 2>&1)" || fail "stat policy.conf" "$perm"
+[ "$perm" = "600 root:root" ] || fail "/etc/dovecot/policy.conf is $perm, want 600 root:root"
+if "${DC[@]}" exec -T dovecot su -s /bin/sh dovecot -c 'cat /etc/dovecot/policy.conf' >/dev/null 2>&1; then
+	fail "user dovecot can read policy.conf"
+fi
+# doveconf -n groups auth_policy_* settings into an "auth_policy {}" block.
+conf="$("${DC[@]}" exec -T dovecot doveconf -n 2>&1 | sed -n '/^auth_policy {/,/^}/p')" || fail "doveconf -n" "$conf"
+grep -qx '  server_url = http://panel:8081/auth-policy' <<<"$conf" || fail "auth_policy server_url" "$conf"
+grep -qx '  reject_on_fail = no' <<<"$conf" || fail "auth_policy reject_on_fail" "$conf"
+grep -qx '  hash_nonce = # hidden, use -P to show it' <<<"$conf" || fail "auth_policy hash_nonce not set" "$conf"
+# The policy endpoint answers only Dovecot's address.
+code="$(t curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -d '{"remote":"192.0.2.1"}' 'http://panel:8081/auth-policy?command=allow')"
+[ "$code" = 403 ] || fail "auth-policy from the tester: HTTP $code, want 403"
+imap_rc() { # user pass -> curl exit code (0 ok, 67 login denied)
+	local rc=0
+	t curl -sk --max-time 30 -o /dev/null -u "$1:$2" "imaps://dovecot/" || rc=$?
+	echo "$rc"
+}
+rc="$(imap_rc veli@ornek.test "$VELI_PW")"
+[ "$rc" = 0 ] || fail "control: correct IMAP login before the attack: curl exit $rc"
+for i in $(seq 1 11); do
+	rc="$(imap_rc veli@ornek.test "wrong-$i")"
+	[ "$rc" = 67 ] || fail "wrong IMAP login $i: curl exit $rc, want 67"
+done
+rc="$(imap_rc veli@ornek.test "$VELI_PW")"
+[ "$rc" = 67 ] || fail "12th IMAP login with the correct password: curl exit $rc, want 67 (refused)"
+logs="$("${DC[@]}" logs --no-color panel 2>&1)"
+grep -qF "guard: blocked bucket=mail ip=$TIP " <<<"$logs" || fail "panel log has no mail block for $TIP" "$(tail -n 20 <<<"$logs")"
+# Ruling R27: the mail block also closes panel login from that address.
+login_csrf="$(t curl -sk --max-time 20 -c /tmp/cj2 -b /tmp/cj2 https://panel/login | csrf_from)"
+[ -n "$login_csrf" ] || fail "no csrf on GET /login (second jar)"
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj2 -b /tmp/cj2 \
+	--data-urlencode "csrf=$login_csrf" --data-urlencode username=admin --data-urlencode "password=$ADMIN_PW" https://panel/login)"
+[ "$code" = 429 ] || fail "panel login from the blocked address: HTTP $code, want 429"
+# The existing super admin session lifts it on /security.
+panel_page /security
+[ "$PAGE_STATUS" = 200 ] || fail "GET /security: HTTP $PAGE_STATUS" "$PAGE"
+grep -qF "<code>$TIP</code>" <<<"$PAGE" || fail "/security does not list $TIP" "$PAGE"
+res="$(panel_post /security/unblock "csrf=$SESSION_CSRF" bucket=mail "ip=$TIP")"
+case "$res" in
+"303 "*/security) ;;
+*) fail "POST /security/unblock" "$res" ;;
+esac
+panel_page /security
+if grep -qF "<code>$TIP</code>" <<<"$PAGE"; then fail "$TIP still listed after unblock" "$PAGE"; fi
+rc="$(imap_rc veli@ornek.test "$VELI_PW")"
+[ "$rc" = 0 ] || fail "IMAP login after unblock: curl exit $rc"
+code="$(t curl -sk --max-time 20 -o /dev/null -w '%{http_code}' -c /tmp/cj2 -b /tmp/cj2 \
+	--data-urlencode "csrf=$login_csrf" --data-urlencode username=admin --data-urlencode "password=$ADMIN_PW" https://panel/login)"
+[ "$code" = 303 ] || fail "panel login after unblock: HTTP $code, want 303"
+pass "tester $TIP: 11 wrong -> correct password refused, panel login 429; unblocked via /security -> IMAP and panel login work; policy.conf 600 root; :8081 refuses the tester"
+
 echo "ALL PASSED"

@@ -1,0 +1,39 @@
+{{define "title"}}{{t .Lang "security.title"}}{{end}}
+{{define "content"}}
+<h1>{{t .Lang "security.title"}}</h1>
+{{with .Data.Error}}<p class="error" role="alert">{{t $.Lang . $.Data.ErrorArg}}</p>{{end}}
+<p class="muted">{{t .Lang "security.intro"}}</p>
+<h2>{{t .Lang "security.blocked_title"}}</h2>
+{{if .Data.Blocks}}
+<table>
+  <thead><tr><th>{{t .Lang "security.col_ip"}}</th><th>{{t .Lang "security.col_bucket"}}</th><th>{{t .Lang "security.col_until"}}</th><th>{{t .Lang "security.col_failures"}}</th><th>{{t .Lang "security.col_level"}}</th><th></th></tr></thead>
+  <tbody>
+  {{range .Data.Blocks}}
+  <tr>
+    <td><code>{{.IP}}</code></td>
+    <td>{{t $.Lang (printf "security.bucket.%s" .Bucket)}}</td>
+    <td>{{.Until.Format "2006-01-02 15:04"}} UTC <span class="muted">({{t $.Lang "security.left" .Left}})</span></td>
+    <td>{{.Failures}}</td>
+    <td>{{.Level}}</td>
+    <td>
+      <form method="post" action="/security/unblock" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="bucket" value="{{.Bucket}}">
+        <input type="hidden" name="ip" value="{{.IP}}">
+        <button type="submit">{{t $.Lang "security.unblock"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="muted">{{t .Lang "security.none"}}</p>{{end}}
+<h2>{{t .Lang "security.allowlist_title"}}</h2>
+<p class="muted">{{t .Lang "security.allowlist_hint"}}</p>
+<form method="post" action="/security/allowlist">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="allowlist">{{t .Lang "security.allowlist_label"}}</label>
+  <textarea id="allowlist" name="allowlist" rows="6" cols="40" spellcheck="false">{{.Data.Allowlist}}</textarea>
+  <button type="submit">{{t .Lang "common.save"}}</button>
+</form>
+{{end}}
