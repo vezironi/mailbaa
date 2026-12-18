@@ -45,6 +45,8 @@ type Manager struct {
 
 	mu     sync.Mutex
 	tokens map[string]string // token -> key authorization
+
+	obtainMu sync.Mutex // one ACME order at a time (also guards account.key creation)
 }
 
 func (m *Manager) logf(format string, args ...any) {
@@ -139,16 +141,30 @@ func (m *Manager) checkOnce(ctx context.Context) bool {
 	return true
 }
 
-// ObtainHTTP01 registers (or reuses) the ACME account and obtains a
-// certificate for Hostname, writing it with WritePair. lego's calls are not
-// context-aware; ctx is only checked before starting.
+// ObtainHTTP01 obtains a certificate for Hostname and writes it with
+// WritePair.
 func (m *Manager) ObtainHTTP01(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	certPEM, keyPEM, err := m.Obtain(ctx, m.Hostname)
+	if err != nil {
 		return err
+	}
+	return WritePair(m.Dir, certPEM, keyPEM)
+}
+
+// Obtain registers (or reuses) the ACME account and obtains a certificate
+// for name over HTTP-01, answered by ChallengeHandler. It implements
+// Obtainer, so ExtraManager shares this account and challenge handler.
+// Orders run one at a time. lego's calls are not context-aware; ctx is only
+// checked before starting.
+func (m *Manager) Obtain(ctx context.Context, name string) (certPEM, keyPEM []byte, err error) {
+	m.obtainMu.Lock()
+	defer m.obtainMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	key, err := m.accountKey()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	user := &acmeUser{email: m.Email, key: key}
 	cfg := lego.NewConfig(user)
@@ -158,10 +174,10 @@ func (m *Manager) ObtainHTTP01(ctx context.Context) error {
 	cfg.Certificate.KeyType = certcrypto.EC256
 	client, err := lego.NewClient(cfg)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := client.Challenge.SetHTTP01Provider(m.provider()); err != nil {
-		return err
+		return nil, nil, err
 	}
 	// The account key is persistent, so the account registered on the first
 	// run is looked up again instead of creating a new one.
@@ -169,22 +185,24 @@ func (m *Manager) ObtainHTTP01(ctx context.Context) error {
 	if err != nil {
 		reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 		if err != nil {
-			return fmt.Errorf("acme registration: %w", err)
+			return nil, nil, fmt.Errorf("acme registration: %w", err)
 		}
 	}
 	user.reg = reg
 	res, err := client.Certificate.Obtain(certificate.ObtainRequest{
-		Domains: []string{m.Hostname},
+		Domains: []string{name},
 		Bundle:  true,
 	})
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if _, err := tls.X509KeyPair(res.Certificate, res.PrivateKey); err != nil {
-		return fmt.Errorf("acme returned an unusable pair: %w", err)
+		return nil, nil, fmt.Errorf("acme returned an unusable pair: %w", err)
 	}
-	return WritePair(m.Dir, res.Certificate, res.PrivateKey)
+	return res.Certificate, res.PrivateKey, nil
 }
+
+var _ Obtainer = (*Manager)(nil)
 
 // accountKey loads <Dir>/acme/account.key, creating it (0600) if missing.
 func (m *Manager) accountKey() (crypto.PrivateKey, error) {

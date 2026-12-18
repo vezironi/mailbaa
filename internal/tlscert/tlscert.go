@@ -194,6 +194,8 @@ func isSelfSigned(c *x509.Certificate) bool {
 
 // CertSource serves the certificate pair from dir for tls.Config's
 // GetCertificate, reloading it whenever fullchain.pem's mtime or size changes.
+// A ServerName with a usable pair under dir/extra/<name>/ (see ExtraManager)
+// gets that pair instead.
 type CertSource struct {
 	dir string
 
@@ -201,14 +203,21 @@ type CertSource struct {
 	cert    *tls.Certificate
 	modTime time.Time
 	size    int64
+	extra   map[string]cachedPair // by lowercase server name
 }
 
 func NewCertSource(dir string) *CertSource { return &CertSource{dir: dir} }
 
 // GetCertificate implements tls.Config.GetCertificate. If a changed pair
 // fails to load (e.g. caught between the two renames), the previously loaded
-// certificate keeps being served.
-func (s *CertSource) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+// certificate keeps being served. An extra pair is used only while it
+// loads, names the server name and is within its validity period.
+func (s *CertSource) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if hello != nil && hello.ServerName != "" {
+		if c := s.extraCertificate(hello.ServerName); c != nil {
+			return c, nil
+		}
+	}
 	full := filepath.Join(s.dir, FullchainFile)
 	fi, err := os.Stat(full)
 	s.mu.Lock()
